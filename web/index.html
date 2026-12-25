@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Rescue · Delivery desk</title>
+    <link rel="stylesheet" href="/assets/style.css" />
+    <script defer src="/assets/desk.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="logo">↳</div>
+      <b>Rescue</b><span class="brand">Delivery desk</span
+      ><span id="source"></span><button id="seed" hidden>+ Demo cases</button>
+    </header>
+    <main>
+      <div class="heading">
+        <h1>Delivery exceptions</h1>
+        <span id="sync" role="status"></span>
+      </div>
+      <section class="metrics">
+        <div>Contacted<strong id="contact"></strong>Web chat openings</div>
+        <div>
+          Resolved<strong id="resolved"></strong><span id="breakdown"></span>
+        </div>
+        <div>
+          Rescued · proxy<strong id="proxy"></strong>Verified bookings /
+          contacted
+        </div>
+        <div>
+          Median resolution<strong id="median"></strong>Ingestion to first
+          verified change
+        </div>
+      </section>
+      <section class="workspace">
+        <div class="panel">
+          <div class="heading group">
+            <h2>Shipment queue <span id="total"></span></h2>
+            <label><input type="checkbox" id="review" /> Needs review</label>
+          </div>
+          <div class="filters">
+            <input
+              id="query"
+              type="search"
+              placeholder="Search AWB or brand"
+              aria-label="Search shipments"
+            />
+            <select id="state" aria-label="Status">
+              <option value="">All statuses</option>
+            </select>
+            <select id="reason" aria-label="Reason">
+              <option value="">All reasons</option>
+            </select>
+            <select id="lang" aria-label="Language">
+              <option value="">Languages</option>
+            </select>
+          </div>
+          <div class="row legend">
+            <span>Shipment</span><span>Failure reason</span><span>Status</span>
+          </div>
+          <div id="rows"></div>
+        </div>
+        <aside class="panel" id="detail" hidden>
+          <div class="group">
+            <div class="heading">
+              <h2 id="title"></h2>
+              <a id="chat" target="_blank" rel="noopener">Customer chat ↗</a>
+            </div>
+            <p id="summary"></p>
+            <div class="heading">
+              <button id="take">Take over</button><span id="write"></span>
+            </div>
+          </div>
+          <nav>
+            <button class="selected" id="messages">Conversation</button
+            ><button id="timeline">Timeline</button>
+          </nav>
+          <div id="events"></div>
+          <form id="operator" hidden>
+            <textarea
+              placeholder="Write a reply or enter proposed delivery details"
+              aria-label="Desk message"
+              maxlength="1000"
+            ></textarea>
+            <div class="heading">
+              <button value="send">Send reply</button
+              ><button value="propose">Propose change</button
+              ><button value="apply" id="apply" hidden>Apply approved</button>
+            </div>
+          </form>
+          <div role="status" id="feedback"></div>
+        </aside>
+      </section>
+      <div class="heading estimate">
+        <label
+          >Total pilot spend (₹)
+          <input id="cost" type="number" min="0" step="0.01" value="0" /></label
+        ><b id="estimate"></b>
+      </div>
+      <footer>
+        Single-instance pilot · IST · Delivery proof unavailable in this feed
+      </footer>
+    </main>
+  </body>
+</html>

@@ -1,0 +1,30 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Delivery support</title>
+    <link rel="stylesheet" href="/assets/style.css" />
+    <script src="/assets/chat.js" defer></script>
+  </head>
+  <body class="customer">
+    <article>
+      <header>
+        <div class="logo">↳</div>
+        <div><b>Delivery support</b><small>Web chat</small></div>
+      </header>
+      <div id="events" role="log"></div>
+      <div id="info" role="status"></div>
+      <form>
+        <textarea
+          rows="1"
+          placeholder="Message"
+          aria-label="Message"
+          required
+          maxlength="1000"
+        ></textarea
+        ><button>Send</button>
+      </form>
+    </article>
+  </body>
+</html>

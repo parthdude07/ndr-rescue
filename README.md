@@ -1,2 +1,120 @@
-# delliverySureAI
-# delliverySureAI
+# Dellivery NDR Rescue
+
+A last-mile desk can open a failed shipment, share its private web chat, watch a customer confirm a change and inspect the carrier response. One FastAPI process serves the desk, customer chat and assessment API. SQLite stores customer consent, operations and an ordered event trail. No model calls, frontend build, queue server or paid API are needed.
+
+[Discovery and four-week scorecard](docs/discovery.md) · [Dialogue](dialog.py) · [Write path](service.py) · [Sandbox adapter](tms.py)
+
+## Run a five-minute demo
+
+Use Python 3.12 with a fresh virtual environment. Run from this directory. Keep the generated values for later restarts of this database.
+
+```bash
+python3.12 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+export DATA_KEY="$(python -c 'from cryptography.fernet import Fernet;print(Fernet.generate_key().decode())')"
+export OPS_PASSWORD="$(openssl rand -hex 18)"
+export REMINDER_SECONDS=20
+uvicorn main:create --factory --no-access-log
+```
+
+Visit http://127.0.0.1:8000/ and sign in as **desk** with the value of OPS_PASSWORD from your shell. Click **+ Demo cases**. These synthetic shipments use an in-memory provider. The desk labels the source. Links open a web chat, with no WhatsApp delivery claim.
+
+1. Select the Hinglish address issue. Open Customer chat in another window. Send `Address galat hai. Flat 8, Lake Road, Park ke paas, pincode 56003`. Correct the length with `Sorry, 560038 hai`. Check the city and read back the complete proposal. Send `haan`.
+2. Send `kal shaam` or an allowed ISO date followed by `shaam` if tomorrow is Sunday. Try `yes, but make it Sunday` and verify there is no booking. Pick a valid date and slot again. Reply `haan`. Check the timeline for the two verified changes and the proxy counter for one booking. A single proposal can also combine the address and slot if you give both before confirming.
+3. Run `python -m pytest -q -s -k commit_then_drop`. The mock records one provider-side booking and drops its response. The retry uses the persisted key and verifies the returned date and slot. With all responses lost, the case enters review and suppresses further automated bookings.
+4. On a second case click **Take over**, send a desk reply and verify it on mobile. Enter `tomorrow morning` on a valid day and click **Propose change**. The customer must affirm in chat before **Apply approved** appears. Corrections need a fresh proposal. Send STOP on a third case. Inspect the opt-out event and closed composer. Leave another case silent for two reminder intervals.
+5. **Ops head** asks why a courier received a wrong slot. **Engineer** checks the original failure, latest customer correction, confirmation, write times and shipment timeline together. Take over immediately, ask dispatch to hold the run, and freeze the affected action for the brand. Verify the actual booking before discussing a replacement. Get fresh consent and have authorized dispatch correct it if the shipment is still editable. Escalate a locked run. Search the same time window, brand and action for repeated bookings, wrong slots and mismatched consent. Reconcile each with dispatch and record corrections. Review the first-week measures in the discovery note.
+
+## Run against the sandbox
+
+Create a disposable tenant using the sandbox documentation at https://d2fx6o52qv8n2b.cloudfront.net/ with POST /v1/sandbox/tenants and a JSON name. Keep the returned api_key private. Set TMS_API_KEY for operator polling, then restart. The source switches automatically. Ingestion scans one page per interval, saves next_page after processing and cycles back to page one. The unique tenant fingerprint and ndr_id absorb overlapping pages. Mutable page offsets can delay cases until the next pass. Each ingestion writes an opening. Polling plus a two-second worker runs reminders, handoff and restart recovery. Link distribution is manual.
+
+### Evaluator
+
+Set ENABLE_EVAL_ROUTES=1 on the assessment service. With the default 0 the routes are absent. The following are HTTP bodies. Supply the actual key via a secret-aware client. The first lookup always uses the caller’s key against the live open NDR feed with the AWB filter. It checks the exact shipment and status, then deduplicates by provider NDR identity. A closed NDR without an open successor returns 404.
+
+```http
+POST /api/eval/conversations
+Content-Type: application/json
+
+{"awb":"<AWB>","tms_api_key":"<private tenant key>"}
+```
+
+```json
+{"conversation_id":"<opaque ID>","messages":[{"text":"<opening>"}]}
+```
+
+```http
+POST /api/eval/conversations/{id}/messages
+Content-Type: application/json
+
+{"text":"tomorrow morning"}
+```
+
+```json
+{"messages":[{"text":"<reply>"}]}
+```
+
+The ID is a bearer capability. An empty messages list means silence, including after STOP. The web chat separately requires a random X-Chat secret held in the link fragment. Operator routes under /api/ops use HTTP Basic. Evaluator cases are excluded from the desk. Use separate tenant keys for testing and desk ingestion.
+
+## Walk through one write
+
+- **main.py** validates access and exact HTTP schemas. **dialog.py** detects script and common Roman Hindi, fills typed proposals, rejects unserviceable pincodes and invalid dates, and localizes read-back. A short explicit affirmation is valid only for the current proposal. A correction invalidates it. IST dates cover today through +3, excluding Sunday. Use comma-separated addresses with a house number, street, landmark and six-digit pincode. The existing city is fixed.
+- **service.py** locks the case and commits the approved plan and random operation ID before network I/O. Each index supplies a stable Idempotency-Key. Each response must match the requested change. Every verified index advances durably. On restart a pending operation resumes at its first unverified index. A failed or uncertain result stays visible for manual inspection. A pending payment means the carrier has requested payment. The bot never creates a payment link.
+- **tms.py** shares a rolling 30-per-minute budget per credential across poll, pincode checks, lookup and writes. It retries transport failures, 429 and 5xx up to three total attempts with exponential jitter and Retry-After. Permanent client errors fail immediately. An exhausted ambiguous operation goes to review. Check GET /v1/shipments/{awb} and its timeline before any external correction. The desk has no blind retry button.
+- **web/** uses static HTML, CSS and browser JavaScript. Customer text renders through textContent. The desk refreshes every four seconds and chat every two seconds. A desk-owned case still receives inbound messages. Only STOP or a consented desk action can mutate it.
+
+## Verification
+
+```bash
+pip install pytest
+python -m pytest -q
+python evaluate.py /path/to/external-pilot.zip
+```
+
+[Aggregate replay results](docs/replay.md) cover 300 conversations. All matched action and strict checks. The external archive stays outside version control. The replay uses customer turns and metadata, a Monday IST clock to remove relative Sunday conflicts, a fake provider and two immediate worker ticks for silence. Gold enters scoring only. Strict checks include address fields, required pincode rejection, slot and relative date, reminder and handoff, polite closure and opt-out. Policy and redirect labels measure selected behavior. Sandbox serviceability, conversational quality and real deliveries require separate checks.
+
+For live checks use disposable sandbox keys. Both scripts create and modify test shipments. Supply SMOKE_KEY through the environment. Start the assessment service with its eval flag enabled first. Use separate test tenants to avoid sharing the sandbox request limit across programs.
+
+```bash
+APP_URL=http://127.0.0.1:8000 python smoke.py
+pip install playwright
+playwright install chromium
+python -m tests.browser
+```
+
+The browser test starts a temporary local instance, ingests a freshly looked-up case into a disposable database, drives desktop and mobile Chromium, then verifies address, schedule, timeline and opt-out. The smoke script uses the two exact hooks against APP_URL and checks shipment state, including exactly one booking in the timeline. Repeat it on the assessment HTTPS URL after deployment.
+
+## Deploy one instance
+
+```bash
+docker build -t ndr-rescue:pilot .
+docker run -d --name rescue -p 127.0.0.1:8000:8000 \
+  -v rescue-data:/data -e OPS_PASSWORD -e DATA_KEY -e TMS_API_KEY \
+  -e ENABLE_EVAL_ROUTES=1 ndr-rescue:pilot
+curl -fsS http://127.0.0.1:8000/health
+```
+
+On a Docker host, attach the volume at /data writable by UID 10001. Route HTTPS to port 8000, allow outbound sandbox HTTPS and give requests enough time for the rolling quota. Run one process and one replica. Disable request and error payload logging, access paths, header capture and analytics at the reverse proxy. Inject secrets at runtime. Disable the evaluator routes after assessment. The image runs unprivileged.
+
+| Variable | Meaning |
+| --- | --- |
+| OPS_PASSWORD | Required secret for desk login. Use a strong random value. |
+| DATA_KEY | Required Fernet key. Preserve with the volume across restarts. |
+| TMS_API_KEY | Optional default sandbox tenant. Empty selects local demo. |
+| ENABLE_EVAL_ROUTES | Defaults off. Set to 1 on the assessment deployment. |
+| DB_PATH | Local rescue.db or /data/rescue.db inside Docker. Use a separate volume per environment. |
+| REMINDER_SECONDS | 1800 by default. One more interval after the reminder triggers review. |
+| POLL_SECONDS | 10 per page by default. |
+| BRANDS_JSON | Optional profile map, for example `{"Example":{"language":"hi","allowed":["address","reattempt"]}}`. Known customer preferences win. Restart after changes. Both proposal and write enforce allowed actions. STOP always applies. |
+
+SQLite retains transcripts, corrected addresses, consent, link capabilities and Fernet-encrypted provider credentials for the lifetime of the pilot volume. Keep the volume and backups private and encrypted at rest. Keep DATA_KEY separately. At assessment end revoke sandbox access and remove the disposable volume and backups under the agreed retention policy. Conversation links last until deletion. No AI or channel vendor receives the conversation.
+
+## Reading the desk
+
+Contacted counts distinct NDRs with a web opening. Resolved counts the first verified operational change per NDR, including pending prepaid requests, excluding opt-out. The action counts can overlap. Median time uses ingestion and first verified change. The rescue proxy is cases with a verified booking divided by contacted cases. Actual successful deliveries require later scans. Enter total spend for the loaded cohort to calculate ₹ per verified booking. Example assumptions for 100 chats are ₹50 outreach, ₹20 infrastructure, ₹20 desk time, ₹0 model cost and ₹0 assumed sandbox fees. Ten bookings yield ₹9 per booking. Compare freight savings separately against incremental deliveries.
+
+### Pilot boundaries
+
+Rule-based parsing favors explicit dates, day words and named slots. Unsupported paraphrases can need an agent. The external pack covers templated language. The desk uses one shared identity and trusted human replies. Logs exclude message bodies and keys. Authorized operators see customer data in the case itself. Single-process locking and throttling reset on a restart. Provider key retention and booking amendment semantics are unspecified. Manual review is required for ambiguous exhausted writes, out-of-city changes and corrections after a verified booking. The demo provider resets on process restart. Use the sandbox to check persistence outside the app.

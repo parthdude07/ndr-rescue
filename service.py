@@ -6,7 +6,7 @@ import os
 import secrets
 import sqlite3
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from threading import RLock
 
 from cryptography.fernet import Fernet
@@ -35,6 +35,16 @@ class Desk:
         for profile in self.brands.values():
             if (
                 profile.get("language", "en") not in ("en", "hinglish", "hi", "ta")
+                or profile.get("tone", "standard")
+                not in ("standard", "friendly", "formal")
+                or not profile.get("languages", dialog.LANGUAGES)
+                or not set(profile.get("languages", dialog.LANGUAGES))
+                <= set(dialog.LANGUAGES)
+                or (
+                    "language" in profile
+                    and profile["language"]
+                    not in profile.get("languages", dialog.LANGUAGES)
+                )
                 or not set(profile.get("allowed", dialog.STEPS)) <= dialog.STEPS
             ):
                 raise ValueError("Check brand preferences")
@@ -49,13 +59,17 @@ class Desk:
         CREATE TABLE IF NOT EXISTS events(
           seq INTEGER PRIMARY KEY, cid TEXT, at REAL, kind TEXT, text TEXT);
         CREATE INDEX IF NOT EXISTS by_case ON events(cid,seq);
+        CREATE INDEX IF NOT EXISTS shipment ON cases(tenant,json_extract(data,'$.awb'));
+        CREATE TABLE IF NOT EXISTS eval_links(id TEXT PRIMARY KEY, cid TEXT UNIQUE);
         CREATE TABLE IF NOT EXISTS cursor(tenant TEXT PRIMARY KEY,page INTEGER);
         """)
 
     @contextmanager
     def tx(self):
-        with self.guard, self.db:
-            yield self.db
+        with self.guard:
+            # Nested timeline entries commit with the surrounding state change.
+            with nullcontext() if self.db.in_transaction else self.db:
+                yield self.db
 
     def lock(self, cid):
         return self.locks[hash(cid) % len(self.locks)]
@@ -105,14 +119,27 @@ class Desk:
                 (scope, event["ndr_id"]),
             ).fetchone()
             if existing:
-                return json.loads(existing[0])
+                current = json.loads(existing[0])
+                if current["awb"] != event["awb"]:
+                    raise Failure(409)
+                return current
+            opted_out = db.execute(
+                """SELECT 1 FROM cases WHERE tenant=? AND
+                json_extract(data,'$.awb')=? AND json_extract(data,'$.stopped')=1 LIMIT 1""",
+                (scope, event["awb"]),
+            ).fetchone()
             profile = self.brands.get(event["brand"], {})
             lang = event["customer"].get("preferred_language") or profile.get(
                 "language"
             )
             if lang == "en-IN":
                 lang = "en"
+            languages = profile.get("languages", dialog.LANGUAGES)
+            if lang not in languages:
+                lang = profile.get("language", languages[0])
             c = dict(
+                tone=profile.get("tone", "standard"),
+                languages=languages,
                 id=token(),
                 chat=token(),
                 awb=event["awb"],
@@ -123,7 +150,7 @@ class Desk:
                 source=source,
                 allowed=profile.get("allowed", sorted(dialog.STEPS)),
                 denied="not order" in event.get("courier_remark", "").lower(),
-                lang=lang if lang in ("hi", "ta", "hinglish") else "en",
+                lang=lang,
                 state="open",
                 owner=False,
                 draft={},
@@ -148,8 +175,15 @@ class Desk:
                     json.dumps(c),
                 ),
             )
+            opening = dialog.opening(c)
+            if opening.endswith(dialog.say(c, "review")):
+                c.update(review=True, state="review")
             self.log(c, "Ingested")
-            self.log(c, "Opening", dialog.opening(c))
+            if opted_out or event.get("opted_out"):
+                c.update(stopped=True, state="stopped", contacted=False)
+                self.log(c, "Opening suppressed by prior opt-out")
+            else:
+                self.log(c, "Opening", opening)
             return c
 
     def poll(self, key):
@@ -169,7 +203,7 @@ class Desk:
                 (scope, result["next_page"] or 1),
             )
 
-    def enqueue(self, c, plan):
+    def stage(self, c, plan: list[dialog.Step]):
         c.update(
             op={"id": token(), "steps": plan, "index": 0},
             proposal=[],
@@ -177,15 +211,24 @@ class Desk:
             state="pending",
         )
         self.log(c, "Opt-out requested" if c["stopped"] else "Confirmed")
+
+    def enqueue(self, c, plan):
+        self.stage(c, plan)
         return self.execute(c)
 
     def execute(self, c):
         op = c["op"]
-        trace = lambda kind: self.log(c, kind)
+
+        def trace(kind):
+            self.log(c, kind)
+
+        # A crash can leave the last verified index committed before completion.
+        action = op["steps"][-1]["action"]
         while op["index"] < len(op["steps"]):
             step = op["steps"][op["index"]]
             action, body = step["action"], step["body"]
             operation = f"{op['id']}-{op['index']}"
+            previously_sent = op.get("sent", False)
             try:
                 if action != "opt-out" and action not in self.brands.get(
                     c["brand"], {}
@@ -204,11 +247,16 @@ class Desk:
                 result = self.provider(c).write(
                     self.key(c), c["awb"], action, body, operation, trace
                 )
-                if not verified(action, body, result):
+                if result.get("awb", c["awb"]) != c["awb"] or not verified(
+                    action, body, result
+                ):
                     raise Failure(502, True)
             except Failure as exc:
-                c.update(state="uncertain" if exc.uncertain else "failed", review=True)
-                trace("Verification inconclusive" if exc.uncertain else "Write failed")
+                uncertain = previously_sent or exc.uncertain
+                c.update(state="uncertain" if uncertain else "failed", review=True)
+                trace("Verification inconclusive" if uncertain else "Write failed")
+                if c["stopped"]:
+                    return ""
                 return dialog.say(c, "fail")
             op["index"] += 1
             op["sent"] = False
@@ -225,33 +273,40 @@ class Desk:
             return ""
         if action == "payment-mode":
             return dialog.say(c, "paid")
-        return (
-            dialog.say(c, "done") + " · " + dialog.describe(c, op["steps"]).rstrip("?")
-        )
+        return dialog.describe(c, op["steps"], completed=True)
 
     def turn(self, cid, text):
         with self.lock(cid):
             c = self.get(cid)
             if c["stopped"]:
                 return ""
-            c.update(replied=True, lang=dialog.language(text.lower(), c["lang"]))
+            lang = dialog.language(text.lower(), c["lang"])
+            c["replied"] = True
+            if lang in c.get("languages", dialog.LANGUAGES):
+                c["lang"] = lang
             if dialog.stop(text):
                 c.update(stopped=True, proposal=[], draft={}, behavior="opt_out")
-                self.log(c, "Customer", "STOP")
                 if c["op"]:
                     c["review"] = True
-                    self.log(c, "Previous operation requires review")
-                return self.enqueue(c, [dict(action="opt-out", body={})])
+                    c["previous_operation"] = c["op"]
+                # Persist suppression and the pending opt-out together.
+                with self.tx() as db:
+                    db.execute("BEGIN")
+                    self.log(c, "Customer", "STOP")
+                    self.stage(c, [dict(action="opt-out", body={})])
+                return self.execute(c)
             # Keep payment credentials out of the transcript.
             if dialog.sensitive(text):
                 text = "[redacted]"
-            if c["state"] == "review":
-                c["review"] = True
+            # Invalidate consent durably before a correction can hit network I/O.
+            confirmed = dialog.yes(text)
+            if not confirmed:
+                c.update(proposal=[], approved=[])
             self.log(c, "Customer", text)
             if c["state"] in ("closed", "failed", "pending", "uncertain"):
                 return ""
             if c["owner"]:
-                if c["proposal"] and dialog.yes(text):
+                if c["proposal"] and confirmed:
                     c["approved"] = c["proposal"]
                     self.log(c, "Consent recorded")
                 else:
@@ -265,16 +320,18 @@ class Desk:
                 return ""
             if c["state"] == "resolved" and dialog.yes(text):
                 return ""
-            if c["proposal"] and dialog.yes(text):
+            if c["proposal"] and confirmed:
                 reply = self.enqueue(c, c["proposal"])
             else:
                 c["state"] = "open"
                 reply = self.prepare(c, text)
-            if reply:
-                self.log(c, "Agent", reply)
+            self.log(c, "Agent", reply)
             return reply
 
     def prepare(self, c, text):
+        c["allowed"] = self.brands.get(c["brand"], {}).get(
+            "allowed", sorted(dialog.STEPS)
+        )
         try:
             return dialog.propose(
                 c, text, lambda pin: self.provider(c).serves(self.key(c), pin)
@@ -294,9 +351,11 @@ class Desk:
                 return
             if not c["owner"]:
                 raise HTTPException(409)
+            if action in ("send", "propose") and (
+                dialog.sensitive(text) or dialog.blocked(text)
+            ):
+                raise HTTPException(422)
             if action == "send":
-                if dialog.sensitive(text) or dialog.blocked(text):
-                    raise HTTPException(422)
                 c.update(approved=[], proposal=[])
                 self.log(c, "Operator", text)
             elif (
@@ -317,6 +376,53 @@ class Desk:
                 self.log(c, "Operator outcome", reply)
             else:
                 raise HTTPException(409)
+
+    def opening_text(self, c):
+        if c["stopped"] or c["state"] == "closed" or c["owner"]:
+            return ""
+        with self.tx() as db:
+            row = db.execute(
+                "SELECT text FROM events WHERE cid=? AND kind='Opening' ORDER BY seq LIMIT 1",
+                (c["id"],),
+            ).fetchone()
+            return row[0] if row else ""
+
+    def eval_id(self, c):
+        with self.tx() as db:
+            # Existing evaluator sessions retain their original opaque ID.
+            capability = c["id"] if c["source"] == "eval" else token()
+            db.execute(
+                "INSERT OR IGNORE INTO eval_links VALUES(?,?)", (capability, c["id"])
+            )
+            return db.execute(
+                "SELECT id FROM eval_links WHERE cid=?", (c["id"],)
+            ).fetchone()[0]
+
+    def eval_case(self, capability):
+        with self.tx() as db:
+            row = db.execute(
+                "SELECT cid FROM eval_links WHERE id=?", (capability,)
+            ).fetchone()
+            if row:
+                return row[0]
+            if self.get(capability)["source"] == "eval":
+                return capability
+            raise HTTPException(404)
+
+    def eval_reviews(self):
+        """Only operational evidence is shared with the desk across evaluator tenants."""
+        with self.tx() as db:
+            return [
+                dict(row)
+                for row in db.execute("""
+                SELECT json_extract(data,'$.op.id') AS reference,
+                       json_extract(data,'$.state') AS state,
+                       json_extract(data,'$.op.index') AS step
+                FROM cases WHERE json_extract(data,'$.source')='eval'
+                 AND json_extract(data,'$.review')=1
+                 AND json_extract(data,'$.op') IS NOT NULL
+            """)
+            ]
 
     def belongs(self, cid, scope):
         with self.tx() as db:

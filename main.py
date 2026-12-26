@@ -5,12 +5,12 @@ import time
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.security import HTTPBasic
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
-import dialog
 from service import Desk, tenant, token
 from tms import TMS, Failure
 
@@ -54,10 +54,19 @@ def create(provider=None, workers=True):
 
     @asynccontextmanager
     async def lifespan(app):
+        thread = threading.Thread(target=worker, daemon=True)
         if workers:
-            threading.Thread(target=worker, daemon=True).start()
-        yield
-        stop.set()
+            thread.start()
+        try:
+            yield
+        finally:
+            stop.set()
+            if workers:
+                thread.join(timeout=2)
+            if not thread.is_alive():
+                desk.db.close()
+                if provider is None:
+                    desk.live.http.close()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.desk = desk
@@ -82,8 +91,6 @@ def create(provider=None, workers=True):
     async def invalid(request, exc):
         return JSONResponse({"detail": "Check input"}, 422)
 
-    from fastapi.exceptions import RequestValidationError
-
     app.add_exception_handler(RequestValidationError, invalid)
 
     @app.exception_handler(Failure)
@@ -101,16 +108,15 @@ def create(provider=None, workers=True):
             if key == "demo" or not all(33 <= ord(ch) <= 126 for ch in key):
                 raise HTTPException(422)
             c = desk.ingest(key, desk.live.lookup(key, body.awb), "eval")
+            opening = desk.opening_text(c)
             return {
-                "conversation_id": c["id"],
-                **messages("" if c["stopped"] else dialog.opening(c)),
+                "conversation_id": desk.eval_id(c),
+                **messages(opening),
             }
 
         @app.post("/api/eval/conversations/{cid}/messages")
         def message(cid: str, body: Message):
-            if desk.get(cid)["source"] != "eval":
-                raise HTTPException(404)
-            return messages(desk.turn(cid, body.text))
+            return messages(desk.turn(desk.eval_case(cid), body.text))
 
     def chat(cid: str, x_chat: str = Header("")):
         c = desk.get(cid)
@@ -162,9 +168,11 @@ def create(provider=None, workers=True):
         cases = desk.all(scope())
         return {
             "demo": not default,
+            "alerts": desk.eval_reviews(),
             "cases": [
                 {
                     "confirming": bool(c["proposal"]),
+                    "contacted": c.get("contacted", True),
                     **{
                         k: c[k]
                         for k in (

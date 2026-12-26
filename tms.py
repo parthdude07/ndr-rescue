@@ -2,12 +2,14 @@
 
 import random
 import time
-from collections import defaultdict, deque
+from collections import deque
+from email.utils import parsedate_to_datetime
+from hashlib import sha256
 from threading import Lock
 
 import httpx
 
-BASE = "https://d2fx6o52qv8n2b.cloudfront.net/v1/"
+BASE = "https://em6eedf3kv.ap-south-1.awsapprunner.com/v1/"
 
 
 class Failure(Exception):
@@ -44,10 +46,15 @@ class Budget:
 class TMS:
     def __init__(self):
         self.http = httpx.Client(base_url=BASE, timeout=7, trust_env=False)
-        self.budgets = defaultdict(Budget)
+        self.budgets = {}
+        self.budget_lock = Lock()
 
     def request(self, key, path, payload=None, operation=None, trace=lambda _: None):
-        budget = self.budgets[key]
+        scope = sha256(key.encode()).digest()
+        with self.budget_lock:
+            if scope not in self.budgets:
+                self.budgets[scope] = Budget()
+            budget = self.budgets[scope]
         headers = {"Authorization": "Bearer " + key} if key else {}
         if operation:
             headers["Idempotency-Key"] = operation
@@ -72,7 +79,14 @@ class TMS:
                 if r.status_code != 429:
                     uncertain = True
                 trace(f"TMS {r.status_code}")
-                budget.pause(float(r.headers.get("Retry-After", "0")))
+                retry_after = r.headers.get("Retry-After", "0")
+                try:
+                    seconds = float(retry_after)
+                except ValueError:
+                    seconds = (
+                        parsedate_to_datetime(retry_after).timestamp() - time.time()
+                    )
+                budget.pause(seconds)
             except (httpx.TransportError, ValueError):
                 uncertain = True
                 trace("Response unavailable")
@@ -98,6 +112,10 @@ class TMS:
 
     def serves(self, key, pin):
         result = self.request(key, "pincodes/" + pin)
+        if not isinstance(result.get("serviceable"), bool) or not isinstance(
+            result.get("valid"), bool
+        ):
+            raise Failure(502)
         return result["valid"] and result["serviceable"]
 
     def write(self, key, awb, step, payload, operation, trace):

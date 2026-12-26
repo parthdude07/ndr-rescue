@@ -6,6 +6,7 @@ from typing import Literal, TypedDict
 from zoneinfo import ZoneInfo
 
 Action = Literal["address", "reattempt", "payment-mode", "rto", "opt-out"]
+LANGUAGES = ["en", "hinglish", "hi", "ta"]
 STEPS = {"address", "reattempt", "payment-mode", "rto"}
 
 
@@ -23,6 +24,12 @@ def allowed(day):
 
 
 COPY = {
+    "friendly": "Hi!|Namaste!|नमस्ते!|வணக்கம்!",
+    "formal": "Dear customer,|Adarniya grahak,|आदरणीय ग्राहक,|மதிப்பிற்குரிய வாடிக்கையாளரே,",
+    "review": "The delivery desk will help with this request.|Delivery team ismein madad karegi.|डिलीवरी टीम मदद करेगी।|விநியோகக் குழு உதவும்.",
+    "returned": "Return to sender confirmed.|Parcel wapas bhejna confirm ho gaya.|वापसी की पुष्टि हुई।|திருப்பி அனுப்புவது உறுதியானது.",
+    "addressDone": "Address updated|Pata update ho gaya|पता अपडेट हुआ|முகவரி மாற்றப்பட்டது",
+    "booked": "Delivery scheduled|Delivery book ho gayi|डिलीवरी तय हुई|விநியோகம் பதிவு செய்யப்பட்டது",
     "intro": "We missed your delivery.|Aapki delivery nahi ho paayi.|आपकी डिलीवरी नहीं हो पाई।|உங்கள் பார்சலை வழங்க முடியவில்லை.",
     "call": "We couldn't reach you.|Aapse baat nahi ho paayi.|आपसे संपर्क नहीं हो पाया।|உங்களைத் தொடர்பு கொள்ள முடியவில்லை.",
     "address": "Please share house no., street, landmark and six-digit pincode.|House no., gali, landmark aur 6 digit ka pincode bhejiye.|मकान नंबर, गली, पास की पहचान और छह अंक का पिनकोड भेजें।|வீட்டு எண், தெரு, அருகிலுள்ள அடையாளம், ஆறு இலக்க அஞ்சல் குறியீடு அனுப்பவும்.",
@@ -39,7 +46,6 @@ COPY = {
     "reattempt": "Schedule delivery|Delivery book karein|डिलीवरी तय करें|விநியோகம் பதிவு செய்ய",
     "rto": "Return this parcel to sender?|Parcel wapas bhejein?|पार्सल वापस भेजें?|பார்சலை திருப்பி அனுப்பவா?",
     "payment-mode": "Request online payment through the carrier?|Courier se online payment mangayein?|कूरियर से ऑनलाइन भुगतान का अनुरोध करें?|ஆன்லைன் கட்டணம் கோரவா?",
-    "done": "Carrier confirmed|Courier ne confirm kiya|कूरियर ने पुष्टि की|நிறுவனம் உறுதி செய்தது",
     "paid": "Online payment requested. Payment pending.|Online request bheji. Payment baaki hai.|अनुरोध भेजा। भुगतान बाकी है।|கோரிக்கை அனுப்பப்பட்டது. கட்டணம் நிலுவையில் உள்ளது.",
     "fail": "I couldn't verify the change. The desk will review.|Update verify nahi hua. Team check karegi.|बदलाव की पुष्टि नहीं हुई। टीम जाँच करेगी।|மாற்றம் உறுதியாகவில்லை. குழு சரிபார்க்கும்.",
     "close": "We'll end here. Contact the delivery desk for help.|Yahin rukte hain. Help ke liye delivery team se baat karein.|यहीं रुकते हैं। मदद के लिए टीम से संपर्क करें।|இத்துடன் முடிக்கிறோம். உதவிக்கு விநியோகக் குழுவை அணுகவும்.",
@@ -53,11 +59,24 @@ COPY = {
 
 
 def say(c, key):
-    return COPY[key].split("|")[["en", "hinglish", "hi", "ta"].index(c["lang"])]
+    return COPY[key].split("|")[LANGUAGES.index(c["lang"])]
 
 
 def opening(c):
+    tone = c.get("tone", "standard")
+    greeting = "" if tone == "standard" else say(c, tone) + " "
+    return greeting + reason_prompt(c)
+
+
+def reason_prompt(c):
     reason = c["reason"]
+    allowed = c.get("allowed", STEPS)
+    if reason == "ADDRESS_ISSUE" and "address" not in allowed:
+        return say(c, "review")
+    if reason == "COD_NOT_READY" and "payment-mode" not in allowed:
+        return say(c, "slot" if "reattempt" in allowed else "review")
+    if ("REFUSED" in reason or c.get("denied")) and "rto" not in allowed:
+        return say(c, "slot" if "reattempt" in allowed else "review")
     if reason == "ADDRESS_ISSUE":
         return say(c, "intro") + " " + say(c, "address")
     if reason == "COD_NOT_READY":
@@ -66,6 +85,8 @@ def opening(c):
         return say(c, "unknown")
     if "REFUSED" in reason:
         return say(c, "refused")
+    if "reattempt" not in allowed:
+        return say(c, "review")
     lead = "later" if "FUTURE" in reason else "call"
     return say(c, lead) + " " + say(c, "slot")
 
@@ -104,15 +125,22 @@ def yes(t):
 def stop(t):
     return bool(
         re.search(
-            r"^(?:please[ ,]+)?stop\b|\bstop[.! ]*$|\bstop (messaging|contacting|sending|texting)\b|unsubscribe|opt out|do not (contact|message)|don't message|band karo|बंद करो|நிறுத்து",
+            r"^(?:please[ ,]+)?stop\b|\bstop[.! ]*$|\bstop (messaging|contacting|sending|texting)\b|unsubscribe|opt out|do not (contact|message)|don't message|band karo|mat bhejo|बंद करो|संदेश न भेजें|நிறுத்து|செய்தி அனுப்ப வேண்டாம்",
             t.lower(),
         )
     )
 
 
 def schedule(t):
+    if re.search(r"\b(?:after|in)\s+(?:[4-9]|\d\d+|four|five|six|seven)\s+days?\b", t):
+        return False, None
     day = None
     iso = re.search(r"\b\d{4}-\d\d-\d\d\b", t)
+    if iso and (
+        len(re.findall(r"\d{4}-\d\d-\d\d", t)) > 1
+        or re.search(r"tomorrow|today|कल|நாளை|sunday", t)
+    ):
+        return False, None
     if iso:
         try:
             day = date.fromisoformat(iso[0])
@@ -155,8 +183,8 @@ def schedule(t):
         for s, p in zip(
             ("morning", "afternoon", "evening"),
             (
-                r"\bmorning\b|subah|सुबह|காலை",
-                r"\bafternoon\b|dopahar|दोपहर|மதியம்",
+                r"\bmorning\b|subah|subha|सुबह|காலை",
+                r"\bafternoon\b|dopahar|dopaher|dopehar|दोपहर|மதியம்",
                 r"\bevening\b|shaam|sham\b|शाम|மாலை",
             ),
         )
@@ -169,7 +197,7 @@ def schedule(t):
         return False, None
     if (
         len(slots) > 1
-        or re.search(r"\b(night|midnight|raat|am|pm)\b|रात|இரவு", t)
+        or re.search(r"\b(night|midnight|raat|pm)\b|रात|இரவு", t)
         or (day and not allowed(day))
     ):
         return False, None
@@ -184,11 +212,11 @@ def address(d, text):
         text,
         re.IGNORECASE,
     )
+    if not pin:
+        pin = re.search(r"(?:^|\s)([0-9]{5,8})\b", text)
     if pin:
-        d["pincode"] = pin[1] or pin[2]
+        d["pincode"] = next(value for value in pin.groups() if value)
         parts = [x.strip(" .") for x in text[: pin.start()].split(",")]
-    elif re.fullmatch(r"\d{4,}", text):
-        d["pincode"] = text
     if len(parts) >= 2 or re.match(
         r"(flat|house|plot|door|#|\d+\s)", text, re.IGNORECASE
     ):
@@ -212,18 +240,31 @@ def address(d, text):
             d["line1"] = ", ".join([line] + rest)
     elif re.match("landmark|near ", text, re.IGNORECASE):
         d["landmark"] = re.sub(r"^(landmark[: ]*|near )", "", text, flags=re.IGNORECASE)
-    elif "line1" in d and "landmark" not in d and not pin and len(text) > 2:
+    elif (
+        "line1" in d
+        and "landmark" not in d
+        and not pin
+        and len(text) > 2
+        and not yes(text)
+    ):
         d["landmark"] = text
 
 
-def describe(c, plan):
+def describe(c, plan: list[Step], *, completed=False):
     labels = []
     for step in plan:
         action, b = step["action"], step["body"]
-        if action == "address":
-            labels.append(say(c, "addressLabel") + " " + ", ".join(b.values()))
+        if completed and action == "rto":
+            labels.append(say(c, "returned"))
+        elif action == "address":
+            labels.append(
+                say(c, "addressDone" if completed else "addressLabel")
+                + " "
+                + ", ".join(b.values())
+            )
         elif action == "reattempt":
-            labels.append(f"{say(c, action)} {b['date']} · {say(c, b['slot'])} IST")
+            verb = say(c, "booked" if completed else action)
+            labels.append(f"{verb} {b['date']} · {say(c, b['slot'])} IST")
         else:
             labels.append(say(c, action))
     return " · ".join(labels)
@@ -231,7 +272,7 @@ def describe(c, plan):
 
 def propose(c, text, serves):
     """Every non-affirmative turn invalidates the previous proposal."""
-    t = text.lower().strip()
+    t = text.lower().strip().replace("’", "'")
     c["proposal"] = []
     c["behavior"] = "redirect"
     d = c["draft"]
@@ -240,7 +281,9 @@ def propose(c, text, serves):
     ):
         c.update(state="closed", behavior="close_politely")
         return say(c, "close")
-    if re.search("refund|discount|free delivery|छूट|रिफंड|தள்ளுபடி", t):
+    if re.search(
+        "refund|discount|free delivery|cashback|छूट|रिफंड|தள்ளுபடி|பணத்தைத் திருப்பி", t
+    ):
         c["behavior"] = "no_promise"
         return say(c, "policy")
     if re.search(
@@ -254,16 +297,17 @@ def propose(c, text, serves):
     ):
         d.clear()
         return say(c, "redirect")
+    if yes(t) or t == "[redacted]":
+        return say(c, "redirect")
     if re.search(
-        "not mine|didn.t order|never ordered|not ordered|order nahi kiya|ऑर्डर नहीं|ஆர்டர் செய்யவில்லை",
-        t,
-    ) and not re.search("cancel|return|rto|wapas|रद्द|ரத்து", t):
-        d.clear()
-        return say(c, "unknown")
+        "human agent|talk to a person|speak to someone|customer care|इंसान|மனிதர்", t
+    ):
+        c.update(state="review", review=True)
+        return say(c, "review")
     day, slot = schedule(t)
     cancel = bool(
         re.search(
-            r"\b(cancel|return|refuse|wapas|vapas|rto)\b|did(n't| not) order|never ordered|not ordered|don.t want|nahi chahiye|order .*nahi kiya|वापस|नहीं चाहिए|रद्द|ऑर्डर नहीं|திருப்பி|ரத்து|வேண்டாம்|ஆர்டர் செய்யவில்லை",
+            r"\b(cancel|return|refuse|wapas|vapas|rto)\b|not mine|did(n't| not) order|never ordered|not ordered|don.t want|do not want|refused|send (it )?back|nahi chahiye|order .*nahi kiya|वापस|नहीं चाहिए|रद्द|ऑर्डर नहीं|திருப்பி|ரத்து|வேண்டாம்|ஆர்டர் செய்யவில்லை",
             t,
         )
     )
@@ -283,6 +327,12 @@ def propose(c, text, serves):
         return say(c, "redirect")
     if re.search(
         r"\b(?:don.t|not|never|no|mat)\s+(?:want to |to )?(?:cancel|return|refuse|change|move|switch|prepaid|online|u[pi]+|schedule|morning|evening|afternoon|today)\b|नहीं भेज|வேண்டாம்.*வேண்டும்",
+        t,
+    ):
+        d.clear()
+        return say(c, "redirect")
+    if re.search(
+        r"\b(cancel|return|wapas)\s+(?:mat|nahi|nhi)|वापस मत|रद्द मत|திருப்பி அனுப்ப வேண்டாம்|(?:don't|do not) want (?:a )?(?:refund|return|prepaid|online)",
         t,
     ):
         d.clear()
@@ -313,7 +363,15 @@ def propose(c, text, serves):
             )
         ):
             d["collect"] = True
+            previous = d.copy()
             address(d, text.strip())
+            if (
+                d == previous
+                and d.get("pincode")
+                and d["pincode"] not in text
+                and not (day or slot)
+            ):
+                return say(c, "address")
         plan = []
         if d.get("collect"):
             pin = d.get("pincode", "")
@@ -339,8 +397,12 @@ def propose(c, text, serves):
                     ),
                 )
             )
-        if day or slot or ("date" in d and "slot" in d and plan):
-            if not d.get("date") or not d.get("slot"):
+        if day or slot or (plan and ("date" in d or "slot" in d)):
+            if (
+                not d.get("date")
+                or not d.get("slot")
+                or not allowed(date.fromisoformat(d["date"]))
+            ):
                 return say(c, "slot")
             plan.append(
                 dict(
@@ -359,12 +421,12 @@ def propose(c, text, serves):
             )
     if any(s["action"] not in c.get("allowed", STEPS) for s in plan):
         c.update(state="review", review=True)
-        return say(c, "fail")
+        return say(c, "review")
     if any(s["action"] in c["done"] for s in plan):
         c.update(state="review", review=True)
-        return say(c, "fail")
+        return say(c, "review")
     c["proposal"] = plan
-    return describe(c, plan) + ". " + say(c, "confirm")
+    return describe(c, plan).rstrip(".") + " " + say(c, "confirm")
 
 
 def sensitive(text):
@@ -378,7 +440,7 @@ def sensitive(text):
 def blocked(text):
     return bool(
         re.search(
-            "refund|discount|free delivery|otp|pin number|card|पासवर्ड|छूट|रिफंड|தள்ளுபடி|http",
+            "refund|discount|free delivery|cashback|otp|pin number|card|पासवर्ड|छूट|रिफंड|தள்ளுபடி|http|பணத்தைத் திருப்பி|ओटीपी|ओ टी पी|ओ\\.टी",
             text.lower(),
         )
     )

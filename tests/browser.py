@@ -3,6 +3,7 @@
 import os
 import secrets
 import subprocess
+import sys
 import time
 from tempfile import TemporaryDirectory
 
@@ -37,7 +38,9 @@ with TemporaryDirectory() as tmp:
     url = "http://127.0.0.1:18376"
     proc = subprocess.Popen(
         [
-            ".venv/bin/uvicorn",
+            sys.executable,
+            "-m",
+            "uvicorn",
             "main:create",
             "--factory",
             "--port",

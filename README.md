@@ -6,16 +6,17 @@ A last-mile desk can open a failed shipment, share its private web chat, watch a
 
 ## Run a five-minute demo
 
-Use Python 3.12 with a fresh virtual environment. Run from this directory. Keep the generated values for later restarts of this database.
+Use Bash and Python 3.12 with a fresh virtual environment. Run from this directory. Keep the generated values for later restarts of this database.
 
 ```bash
 python3.12 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 export DATA_KEY="$(python -c 'from cryptography.fernet import Fernet;print(Fernet.generate_key().decode())')"
-export OPS_PASSWORD="$(openssl rand -hex 18)"
+read -r -s -p "Choose a local desk password " OPS_PASSWORD
+export OPS_PASSWORD
 export REMINDER_SECONDS=20
-uvicorn main:create --factory --no-access-log
+python -m uvicorn main:create --factory --no-access-log
 ```
 
 Visit http://127.0.0.1:8000/ and sign in as **desk** with the value of OPS_PASSWORD from your shell. Click **+ Demo cases**. These synthetic shipments use an in-memory provider. The desk labels the source. Links open a web chat, with no WhatsApp delivery claim.
@@ -28,7 +29,7 @@ Visit http://127.0.0.1:8000/ and sign in as **desk** with the value of OPS_PASSW
 
 ## Run against the sandbox
 
-Create a disposable tenant using the sandbox documentation at https://d2fx6o52qv8n2b.cloudfront.net/ with POST /v1/sandbox/tenants and a JSON name. Keep the returned api_key private. Set TMS_API_KEY for operator polling, then restart. The source switches automatically. Ingestion scans one page per interval, saves next_page after processing and cycles back to page one. The unique tenant fingerprint and ndr_id absorb overlapping pages. Mutable page offsets can delay cases until the next pass. Each ingestion writes an opening. Polling plus a two-second worker runs reminders, handoff and restart recovery. Link distribution is manual.
+Create a disposable tenant using the sandbox documentation at https://em6eedf3kv.ap-south-1.awsapprunner.com/ with POST /v1/sandbox/tenants and a JSON name. Keep the returned api_key private. Set TMS_API_KEY for operator polling, then restart. The source switches automatically. Ingestion scans one page per interval, saves next_page after processing and cycles back to page one. The unique tenant fingerprint and ndr_id absorb overlapping pages. Mutable page offsets can delay cases until the next pass. Each ingestion writes an opening. Polling plus a two-second worker runs reminders, handoff and restart recovery. Link distribution is manual.
 
 ### Evaluator
 
@@ -56,7 +57,7 @@ Content-Type: application/json
 {"messages":[{"text":"<reply>"}]}
 ```
 
-The ID is a bearer capability. An empty messages list means silence, including after STOP. The web chat separately requires a random X-Chat secret held in the link fragment. Operator routes under /api/ops use HTTP Basic. Evaluator cases are excluded from the desk. Use separate tenant keys for testing and desk ingestion.
+The ID is a bearer capability. An empty messages list means silence, including after STOP. The web chat separately requires a random X-Chat secret held in the link fragment. Operator routes under /api/ops use HTTP Basic. Evaluator-only cases stay isolated. A failed or uncertain evaluator write shows only an operation reference and state in the authenticated review list. If the same key and NDR already exist in the desk, the evaluator gets a separate capability for that case. Use separate tenant keys for testing and desk ingestion.
 
 ## Walk through one write
 
@@ -67,20 +68,37 @@ The ID is a bearer capability. An empty messages list means silence, including a
 
 ## Verification
 
+| Area | Checks on 26 December 2026 |
+| --- | --- |
+| Discovery | The [pilot note](docs/discovery.md) covers desk workflow, trade-offs, targets and open questions. The demo above includes the wrong-slot response. |
+| Integration | The App Runner sandbox returned 2,000 distinct cases over 40 pages. Rescanning page one preserved one opening per case. A client-side dropped success and an identical retry produced one provider booking. |
+| Conversation and write-back | The live browser run checked Hinglish correction, pincode, address, booking, timeline and STOP. Container smoke verified the exact hooks, return and pending prepaid conversion. |
+| Operator and safety | The offline browser run checked mobile chat, takeover, consent, filters, literal HTML rendering, metrics and the one-reminder handoff. Regression tests exercise credential isolation, operator restrictions and failed opt-out. |
+| Engineering | 85 offline tests passed. Coverage.py measured 100% statement and branch coverage in the four backend modules listed below. Browser and provider checks run separately. SQLite retained five demo cases after a container restart. |
+
+These results cover a local service and private sandbox tenants. Public HTTPS verification, hidden conversations and outbound calling are outside this run.
+
 ```bash
-pip install pytest
-python -m pytest -q
+pip install pytest coverage httpx2
+python -m coverage run --branch -m pytest -q
+python -m coverage report -m main.py service.py dialog.py tms.py
 python evaluate.py /path/to/external-pilot.zip
 ```
 
 [Aggregate replay results](docs/replay.md) cover 300 conversations. All matched action and strict checks. The external archive stays outside version control. The replay uses customer turns and metadata, a Monday IST clock to remove relative Sunday conflicts, a fake provider and two immediate worker ticks for silence. Gold enters scoring only. Strict checks include address fields, required pincode rejection, slot and relative date, reminder and handoff, polite closure and opt-out. Policy and redirect labels measure selected behavior. Sandbox serviceability, conversational quality and real deliveries require separate checks.
 
+Test the desk in an isolated local database with Playwright. This check needs no credentials.
+
+```bash
+pip install playwright
+python -m playwright install chromium
+python -m tests.desk_browser
+```
+
 For live checks use disposable sandbox keys. Both scripts create and modify test shipments. Supply SMOKE_KEY through the environment. Start the assessment service with its eval flag enabled first. Use separate test tenants to avoid sharing the sandbox request limit across programs.
 
 ```bash
 APP_URL=http://127.0.0.1:8000 python smoke.py
-pip install playwright
-playwright install chromium
 python -m tests.browser
 ```
 
@@ -107,7 +125,7 @@ On a Docker host, attach the volume at /data writable by UID 10001. Route HTTPS 
 | DB_PATH | Local rescue.db or /data/rescue.db inside Docker. Use a separate volume per environment. |
 | REMINDER_SECONDS | 1800 by default. One more interval after the reminder triggers review. |
 | POLL_SECONDS | 10 per page by default. |
-| BRANDS_JSON | Optional profile map, for example `{"Example":{"language":"hi","allowed":["address","reattempt"]}}`. Known customer preferences win. Restart after changes. Both proposal and write enforce allowed actions. STOP always applies. |
+| BRANDS_JSON | Optional profile map, e.g. `{"Example":{"tone":"friendly","language":"hi","languages":["hi","hinglish"],"allowed":["address","reattempt"]}}`. Tone selects a standard, friendly or formal opener. Supported language codes are en, hi, hinglish and ta. The preferred language wins within the list. Start new cases after restarting for tone and language changes. Action restrictions apply at proposal and write time. STOP always applies. |
 
 SQLite retains transcripts, corrected addresses, consent, link capabilities and Fernet-encrypted provider credentials for the lifetime of the pilot volume. Keep the volume and backups private and encrypted at rest. Keep DATA_KEY separately. At assessment end revoke sandbox access and remove the disposable volume and backups under the agreed retention policy. Conversation links last until deletion. No AI or channel vendor receives the conversation.
 
@@ -117,4 +135,4 @@ Contacted counts distinct NDRs with a web opening. Resolved counts the first ver
 
 ### Pilot boundaries
 
-Rule-based parsing favors explicit dates, day words and named slots. Unsupported paraphrases can need an agent. The external pack covers templated language. The desk uses one shared identity and trusted human replies. Logs exclude message bodies and keys. Authorized operators see customer data in the case itself. Single-process locking and throttling reset on a restart. Provider key retention and booking amendment semantics are unspecified. Manual review is required for ambiguous exhausted writes, out-of-city changes and corrections after a verified booking. The demo provider resets on process restart. Use the sandbox to check persistence outside the app.
+Rule-based parsing favors explicit dates, day words and named slots. Unsupported paraphrases can need an agent. The external pack covers templated language. The desk uses one shared identity and trusted human replies. Logs exclude message bodies and keys. Authorized operators see customer data in the case itself. Single-process locking and throttling reset on a restart. Provider key retention and booking amendment semantics are unspecified. Manual review is required for ambiguous exhausted writes, out-of-city changes and corrections after a verified booking. STOP suppresses subsequent outreach on the same tenant and AWB. Cross-AWB suppression would require a stable customer consent identifier. The demo provider resets on process restart. Use the sandbox to check persistence outside the app.

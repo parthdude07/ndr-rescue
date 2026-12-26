@@ -58,7 +58,8 @@ async function api(path = "", body) {
   return r.json();
 }
 function metrics() {
-  $("contact").textContent = cases.length;
+  const contacted = cases.filter((c) => c.contacted).length;
+  $("contact").textContent = contacted;
   const resolved = cases.filter((x) => x.resolved);
   $("resolved").textContent = resolved.length;
   const count = (action) => cases.filter((x) => x.done.includes(action)).length;
@@ -66,8 +67,8 @@ function metrics() {
     .filter((k) => k !== "opt-out")
     .map((k) => count(k) + " " + actions[k])
     .join(" · ");
-  $("proxy").textContent = cases.length
-    ? ((100 * count("reattempt")) / cases.length).toFixed(1) + "%"
+  $("proxy").textContent = contacted
+    ? ((100 * count("reattempt")) / contacted).toFixed(1) + "%"
     : "—";
   const bookings = count("reattempt");
   const cost = Number($("cost").value);
@@ -214,6 +215,12 @@ async function refresh() {
   try {
     const data = await api();
     cases = data.cases;
+    $("alerts").hidden = !data.alerts.length;
+    $("alerts").querySelector("ul").replaceChildren(
+      ...data.alerts.map((a) =>
+        node("li", a.state + " · TMS operation " + a.reference + "-" + a.step),
+      ),
+    );
     $("source").textContent = data.demo ? "Local demo" : "TMS sandbox";
     $("seed").hidden = !data.demo;
     $("sync").textContent = "● Live · " + new Date().toLocaleTimeString();

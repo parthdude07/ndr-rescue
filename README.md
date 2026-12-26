@@ -92,7 +92,7 @@ The ID is a bearer capability. An empty messages list means silence, including a
 | Integration | The App Runner sandbox returned 2,000 distinct cases over 40 pages. Rescanning page one preserved one opening per case. A client-side dropped success and an identical retry produced one provider booking. |
 | Conversation and write-back | The live browser run checked Hinglish correction, pincode, address, booking, timeline and STOP. Container smoke verified the exact hooks, return and pending prepaid conversion. |
 | Operator and safety | The offline browser run checked mobile chat, takeover, consent, filters, literal HTML rendering, metrics and the one-reminder handoff. Regression tests exercise credential isolation, operator restrictions and failed opt-out. |
-| Engineering | 128 offline tests passed, including simulated Groq responses. Coverage.py measured 100% statement and branch coverage in the five backend modules listed below. Browser and provider checks run separately. SQLite retained five demo cases after a container restart. |
+| Engineering | 129 offline tests passed, including simulated Groq responses. Coverage.py measured 100% statement and branch coverage in the five backend modules listed below. Browser and provider checks run separately. SQLite retained five demo cases after a container restart. |
 
 These results cover a local service and private sandbox tenants. Public HTTPS verification, hidden conversations and outbound calling are outside this run.
 

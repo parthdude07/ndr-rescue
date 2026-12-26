@@ -285,7 +285,7 @@ def interpreted_request(suggestion, day):
     if suggestion.day != "unspecified" and schedule(suggestion.day)[0] != day:
         return None
     if suggestion.slot == "unspecified":
-        return None
+        return None if day else "delivery"
     return f"{day.isoformat()} {suggestion.slot}" if day else suggestion.slot
 
 

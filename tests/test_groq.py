@@ -59,7 +59,7 @@ def provider(monkeypatch, result, status=200):
         ("Can you swing by tomorrow after lunch?", "afternoon", "yes"),
         ("kal khane ke baad aana", "dopahar", "haan"),
         ("कल खाने के बाद आना", "दोपहर", "हाँ"),
-        ("நாளை உணவுக்கு பின் வாருங்கள்", "மதியம்", "ஆம்"),
+        ("நாளை மதிய உணவுக்கு பிறகு வாருங்கள்", "மதியம்", "ஆம்"),
     ],
 )
 def test_groq_to_verified_outcome(configured, monkeypatch, turn, language, confirm):
@@ -220,3 +220,12 @@ def test_no_key_uses_local_rules(configured, monkeypatch):
         cid = start(client)
         assert "morning" in post(client, cid, "tomorrow after lunch")[0]["text"]
         assert not calls and not client.app.state.desk.get(cid)["proposal"]
+
+
+def test_ambiguous_time_gets_localized_slot_question(configured, monkeypatch):
+    provider(monkeypatch, answer("reattempt"))
+    cid = start(configured)
+    reply = post(configured, cid, "உணவுக்கு பின் வாருங்கள்")[0]["text"]
+    case = configured.app.state.desk.get(cid)
+    assert reply == dialog.say(case, "slot")
+    assert not case["proposal"]

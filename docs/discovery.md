@@ -11,7 +11,7 @@ Ritu owns last-mile performance for 2,000 brands. About 18% of COD shipments fai
 - Karan prefers polling because callbacks drop. Use the same idempotency key for a retry. Give the desk control and an audit history. Keep personal details out of AI logs.
 - Pilot simulation uses linked web chat, a single desk credential and sandbox writes. Voice, WhatsApp delivery receipts, payment collection and courier dispatch are outside this build.
 
-Polling covers dropped callbacks at the cost of scan latency. Named slots, explicit confirmations and local language rules let the desk audit every write without an external model. Escalate unsupported requests to the desk. One app instance keeps the request budget and case locks coordinated. A larger rollout needs shared coordination across replicas.
+Polling covers dropped callbacks at the cost of scan latency. Local rules handle named slots and confirmation. An optional Groq classifier can interpret short delivery phrases from a restricted vocabulary. Keep addresses and payment details local and validate suggestions before asking for consent. Escalate unsupported requests to the desk. One app instance keeps the request budget and case locks coordinated. A larger rollout needs shared coordination across replicas.
 
 ## Week one and four-week targets
 

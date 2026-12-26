@@ -24,6 +24,7 @@ with TemporaryDirectory() as tmp:
     )
     # Use the same authorized ingest code with a disposable DB to skip the full seed scan.
     os.environ.update(
+        GROQ_API_KEY="",
         DATA_KEY=Fernet.generate_key().decode(),
         OPS_PASSWORD=secrets.token_hex(18),
         TMS_API_KEY=key,

@@ -2,6 +2,7 @@
 !main.py
 !service.py
 !dialog.py
+!groq_intent.py
 !tms.py
 !requirements.txt
 !web

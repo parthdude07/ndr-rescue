@@ -11,6 +11,7 @@ from fastapi.security import HTTPBasic
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
+from groq_intent import Groq
 from service import Desk, tenant, token
 from tms import TMS, Failure
 
@@ -34,7 +35,12 @@ def create(provider=None, workers=True):
     password = os.environ["OPS_PASSWORD"]
     if not password or not os.environ.get("DATA_KEY"):
         raise RuntimeError("Supply OPS_PASSWORD and DATA_KEY")
-    desk = Desk(os.getenv("DB_PATH", "rescue.db"), provider or TMS())
+    groq_key = os.getenv("GROQ_API_KEY", "").strip()
+    desk = Desk(
+        os.getenv("DB_PATH", "rescue.db"),
+        provider or TMS(),
+        interpreter=Groq(groq_key) if groq_key else None,
+    )
 
     def worker():
         next_poll = 0

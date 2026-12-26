@@ -25,12 +25,13 @@ def tenant(key):
 
 
 class Desk:
-    def __init__(self, path, provider):
+    def __init__(self, path, provider, interpreter=None):
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.guard = RLock()
         self.locks = [RLock() for _ in range(256)]
         self.live = provider
+        self.interpreter = interpreter
         self.brands = json.loads(os.getenv("BRANDS_JSON", "{}"))
         for profile in self.brands.values():
             if (
@@ -332,9 +333,16 @@ class Desk:
         c["allowed"] = self.brands.get(c["brand"], {}).get(
             "allowed", sorted(dialog.STEPS)
         )
+
+        def interpret(message):
+            return self.interpreter.classify(message, lambda event: self.log(c, event))
+
         try:
             return dialog.propose(
-                c, text, lambda pin: self.provider(c).serves(self.key(c), pin)
+                c,
+                text,
+                lambda pin: self.provider(c).serves(self.key(c), pin),
+                interpret=interpret if self.interpreter and not c["owner"] else None,
             )
         except Failure:
             self.log(c, "Pincode lookup failed")

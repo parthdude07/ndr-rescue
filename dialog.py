@@ -270,7 +270,26 @@ def describe(c, plan: list[Step], *, completed=False):
     return " · ".join(labels)
 
 
-def propose(c, text, serves):
+def interpreted_request(suggestion, day):
+    """Map validated enums back through the same checks as a typed request."""
+    if not suggestion or suggestion.intent == "unknown":
+        return None
+    if suggestion.intent != "reattempt":
+        if day or suggestion.day != "unspecified" or suggestion.slot != "unspecified":
+            return None
+        return {"prepaid": "prepaid", "return": "return", "human": "human agent"}[
+            suggestion.intent
+        ]
+
+    # The local parser owns calendar dates and explicit times.
+    if suggestion.day != "unspecified" and schedule(suggestion.day)[0] != day:
+        return None
+    if suggestion.slot == "unspecified":
+        return None
+    return f"{day.isoformat()} {suggestion.slot}" if day else suggestion.slot
+
+
+def propose(c, text, serves, interpret=None):
     """Every non-affirmative turn invalidates the previous proposal."""
     t = text.lower().strip().replace("’", "'")
     c["proposal"] = []
@@ -348,6 +367,11 @@ def propose(c, text, serves):
             d.pop("date", None)
             d.pop("slot", None)
             return say(c, "slot")
+        if interpret and not (addr or d.get("collect") or slot):
+            request = interpreted_request(interpret(t), day)
+            if request:
+                # No callback on this second pass. A model can only propose.
+                return propose(c, request, serves)
         if day:
             d["date"] = day.isoformat()
         if slot:

@@ -44,6 +44,7 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setenv("ENABLE_EVAL_ROUTES", "1")
     monkeypatch.setenv("DB_PATH", str(tmp_path / "test.db"))
     monkeypatch.delenv("TMS_API_KEY", raising=False)
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
     monkeypatch.delenv("BRANDS_JSON", raising=False)
     monkeypatch.setenv("REMINDER_SECONDS", "1800")
     monkeypatch.setattr(dialog, "today", lambda: date(2026, 12, 25))

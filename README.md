@@ -1,6 +1,6 @@
 # Dellivery NDR Rescue
 
-A last-mile desk can open a failed shipment, share its private web chat, watch a customer confirm a change and inspect the carrier response. One FastAPI process serves the desk, customer chat and assessment API. SQLite stores customer consent, operations and an ordered event trail. No model calls, frontend build, queue server or paid API are needed.
+A last-mile desk can open a failed shipment, share its private web chat, watch a customer confirm a change and inspect the carrier response. One FastAPI process serves the desk, customer chat and assessment API. SQLite stores customer consent, operations and an ordered event trail. The core flow runs offline with synthetic cases. Groq can optionally interpret ambiguous replies.
 
 [Discovery and four-week scorecard](docs/discovery.md) · [Dialogue](dialog.py) · [Write path](service.py) · [Sandbox adapter](tms.py)
 
@@ -26,6 +26,24 @@ Visit http://127.0.0.1:8000/ and sign in as **desk** with the value of OPS_PASSW
 3. Run `python -m pytest -q -s -k commit_then_drop`. The mock records one provider-side booking and drops its response. The retry uses the persisted key and verifies the returned date and slot. With all responses lost, the case enters review and suppresses further automated bookings.
 4. On a second case click **Take over**, send a desk reply and verify it on mobile. Enter `tomorrow morning` on a valid day and click **Propose change**. The customer must affirm in chat before **Apply approved** appears. Corrections need a fresh proposal. Send STOP on a third case. Inspect the opt-out event and closed composer. Leave another case silent for two reminder intervals.
 5. **Ops head** asks why a courier received a wrong slot. **Engineer** checks the original failure, latest customer correction, confirmation, write times and shipment timeline together. Take over immediately, ask dispatch to hold the run, and freeze the affected action for the brand. Verify the actual booking before discussing a replacement. Get fresh consent and have authorized dispatch correct it if the shipment is still editable. Escalate a locked run. Search the same time window, brand and action for repeated bookings, wrong slots and mismatched consent. Reconcile each with dispatch and record corrections. Review the first-week measures in the discovery note.
+
+## Optional Groq fallback
+
+Create a key on the [Groq free plan](https://console.groq.com/keys). The backend enables classification when GROQ_API_KEY is set at startup. Keep it in the server environment. For an existing local checkout with an ignored .env.local, add a line for GROQ_API_KEY there. Stop the old process before restarting on the same port.
+
+```bash
+set -a
+source .env.local
+set +a
+.venv/bin/python -m tests.groq_smoke
+.venv/bin/python -m uvicorn main:create --factory --no-access-log
+```
+
+The live smoke check uses one synthetic turn and an in-memory carrier. It verifies a proposed afternoon slot and checks that the booking waits for consent. In a fresh chat try “Could you swing by tomorrow after lunch?” Use “today” when tomorrow is Sunday. Look for “Groq classification” in Timeline. A proposal still needs explicit customer approval.
+
+[groq_intent.py](groq_intent.py) uses Groq's [structured outputs](https://console.groq.com/docs/structured-outputs) with openai/gpt-oss-20b. A local vocabulary filter skips the entire turn if it contains unknown words, numbers or identifying details outside the allowed vocabulary. Groq receives only a normalized eligible phrase and a fixed instruction. The filter is deliberately conservative and can miss unfamiliar phrasing. The application retains authority over confirmation, dates, allowed actions, STOP, serviceability and writes. It never sends conversation history, shipment records or TMS credentials to the model.
+
+Missing keys, invalid model replies, timeouts and rate limits fall back to local rules. One process allows at most 10 attempts per minute and 100 per rolling day, with a 60-second cooldown on HTTP 429. Counters reset on restart. Free-tier availability is governed by the account's [actual limits](https://console.groq.com/docs/rate-limits). Keep the account on the free plan for zero model spend. Review [Groq data controls](https://console.groq.com/docs/your-data) before handling real traffic.
 
 ## Run against the sandbox
 
@@ -74,14 +92,14 @@ The ID is a bearer capability. An empty messages list means silence, including a
 | Integration | The App Runner sandbox returned 2,000 distinct cases over 40 pages. Rescanning page one preserved one opening per case. A client-side dropped success and an identical retry produced one provider booking. |
 | Conversation and write-back | The live browser run checked Hinglish correction, pincode, address, booking, timeline and STOP. Container smoke verified the exact hooks, return and pending prepaid conversion. |
 | Operator and safety | The offline browser run checked mobile chat, takeover, consent, filters, literal HTML rendering, metrics and the one-reminder handoff. Regression tests exercise credential isolation, operator restrictions and failed opt-out. |
-| Engineering | 85 offline tests passed. Coverage.py measured 100% statement and branch coverage in the four backend modules listed below. Browser and provider checks run separately. SQLite retained five demo cases after a container restart. |
+| Engineering | 128 offline tests passed, including simulated Groq responses. Coverage.py measured 100% statement and branch coverage in the five backend modules listed below. Browser and provider checks run separately. SQLite retained five demo cases after a container restart. |
 
 These results cover a local service and private sandbox tenants. Public HTTPS verification, hidden conversations and outbound calling are outside this run.
 
 ```bash
 pip install pytest coverage httpx2
 python -m coverage run --branch -m pytest -q
-python -m coverage report -m main.py service.py dialog.py tms.py
+python -m coverage report -m main.py service.py dialog.py tms.py groq_intent.py
 python evaluate.py /path/to/external-pilot.zip
 ```
 
@@ -109,7 +127,7 @@ The browser test starts a temporary local instance, ingests a freshly looked-up 
 ```bash
 docker build -t ndr-rescue:pilot .
 docker run -d --name rescue -p 127.0.0.1:8000:8000 \
-  -v rescue-data:/data -e OPS_PASSWORD -e DATA_KEY -e TMS_API_KEY \
+  -v rescue-data:/data -e OPS_PASSWORD -e DATA_KEY -e TMS_API_KEY -e GROQ_API_KEY \
   -e ENABLE_EVAL_ROUTES=1 ndr-rescue:pilot
 curl -fsS http://127.0.0.1:8000/health
 ```
@@ -120,6 +138,7 @@ On a Docker host, attach the volume at /data writable by UID 10001. Route HTTPS 
 | --- | --- |
 | OPS_PASSWORD | Required secret for desk login. Use a strong random value. |
 | DATA_KEY | Required Fernet key. Preserve with the volume across restarts. |
+| GROQ_API_KEY | Optional server secret. Leave empty for rules only. The host needs outbound HTTPS to api.groq.com when enabled. |
 | TMS_API_KEY | Optional default sandbox tenant. Empty selects local demo. |
 | ENABLE_EVAL_ROUTES | Defaults off. Set to 1 on the assessment deployment. |
 | DB_PATH | Local rescue.db or /data/rescue.db inside Docker. Use a separate volume per environment. |
@@ -127,7 +146,7 @@ On a Docker host, attach the volume at /data writable by UID 10001. Route HTTPS 
 | POLL_SECONDS | 10 per page by default. |
 | BRANDS_JSON | Optional profile map, e.g. `{"Example":{"tone":"friendly","language":"hi","languages":["hi","hinglish"],"allowed":["address","reattempt"]}}`. Tone selects a standard, friendly or formal opener. Supported language codes are en, hi, hinglish and ta. The preferred language wins within the list. Start new cases after restarting for tone and language changes. Action restrictions apply at proposal and write time. STOP always applies. |
 
-SQLite retains transcripts, corrected addresses, consent, link capabilities and Fernet-encrypted provider credentials for the lifetime of the pilot volume. Keep the volume and backups private and encrypted at rest. Keep DATA_KEY separately. At assessment end revoke sandbox access and remove the disposable volume and backups under the agreed retention policy. Conversation links last until deletion. No AI or channel vendor receives the conversation.
+SQLite retains transcripts, corrected addresses, consent, link capabilities and Fernet-encrypted provider credentials for the lifetime of the pilot volume. Keep the volume and backups private and encrypted at rest. Keep DATA_KEY separately. At assessment end revoke sandbox access and remove the disposable volume and backups under the agreed retention policy. Conversation links last until deletion. The optional classifier receives only eligible individual phrases. Disable it by removing GROQ_API_KEY and restarting.
 
 ## Reading the desk
 

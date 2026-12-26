@@ -92,6 +92,7 @@ if __name__ == "__main__":
         env = dict(
             os.environ,
             OPS_PASSWORD=password,
+            GROQ_API_KEY="",
             DATA_KEY=Fernet.generate_key().decode(),
             DB_PATH=tmp + "/desk.db",
             TMS_API_KEY="",

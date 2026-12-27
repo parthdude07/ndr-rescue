@@ -865,3 +865,120 @@ def test_worker_shutdown_during_slow_poll(client, monkeypatch):
         release.set()
     assert finished.wait(2)
     app.state.desk.db.close()
+
+
+@pytest.mark.parametrize(
+    "turn",
+    [
+        "YES?",
+        "ok？",
+        "हाँ?",
+        "சரி?",
+        "I didn't refuse the order",
+        "I won’t be home tomorrow morning",
+        "not available tomorrow afternoon",
+        "कल शाम मत आना",
+        "நாளை மாலை வர வேண்டாம்",
+        "kal mat aana",
+        "tomorrow morning at 11",
+        "today or Saturday evening",
+        "return kab hoga?",
+        "when will it return?",
+        "I never refused",
+        "not today, today evening",
+        "I did not cancel",
+        "I was not refused",
+        "वापस मत करना",
+        "return mat karo",
+    ],
+)
+def test_ambiguous_correction_requires_new_plan(client, turn):
+    cid = start(client)
+    desk = client.app.state.desk
+    post(client, cid, "today afternoon")
+    assert desk.get(cid)["proposal"]
+    assert post(client, cid, turn)
+    assert not desk.get(cid)["proposal"]
+    post(client, cid, "yes")
+    assert not desk.live.results
+
+
+@pytest.mark.parametrize(
+    "turn",
+    [
+        "opt-out",
+        "please don’t text me",
+        "mujhe message mat karo",
+        "मैसेज मत भेजो",
+        "செய்திகள் அனுப்ப வேண்டாம்",
+        "மெசேஜ் அனுப்பாதீர்கள்",
+    ],
+)
+def test_multilingual_stop_overrides_pending_change(client, turn):
+    cid = start(client)
+    desk = client.app.state.desk
+    post(client, cid, "tomorrow morning")
+    assert not post(client, cid, turn)
+    assert not post(client, cid, "yes")
+    assert not post(client, cid, "STOP")
+    assert desk.get(cid)["done"] == ["opt-out"] and len(desk.live.results) == 1
+
+
+@pytest.mark.parametrize(
+    "consent", ["yes please", "haanji", "ठीक है", "சரி", "go ahead"]
+)
+def test_revised_slot_requires_fresh_consent(client, consent):
+    cid = start(client)
+    desk = client.app.state.desk
+    post(client, cid, "today morning")
+    post(client, cid, "actually tomorrow evening")
+    assert not desk.live.results
+    post(client, cid, consent)
+    assert next(iter(desk.live.results.values()))["next_attempt"] == {
+        "date": "2026-12-26",
+        "slot": "evening",
+    }
+
+
+def test_invalid_pin_correction_cannot_reuse_previous_pin(client):
+    cid = start(client)
+    desk = client.app.state.desk
+    post(client, cid, "Flat 12, Blue Road, near school, pin 560038")
+    assert desk.get(cid)["proposal"]
+    post(client, cid, "actually pincode unknown")
+    post(client, cid, "near Park")
+    post(client, cid, "yes")
+    assert not desk.live.results
+    post(client, cid, "560001")
+    post(client, cid, "yes")
+    assert next(iter(desk.live.results.values()))["address"]["pincode"] == "560001"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "not today, tomorrow morning",
+        "aaj nahi, kal subah",
+        "आज नहीं, कल सुबह",
+        "இன்று இல்லை, நாளை காலை",
+    ],
+)
+def test_rejected_day_with_explicit_replacement(client, change):
+    cid = start(client)
+    desk = client.app.state.desk
+    post(client, cid, "today evening")
+    post(client, cid, change)
+    assert not desk.live.results
+    post(client, cid, "yes")
+    assert next(iter(desk.live.results.values()))["next_attempt"] == {
+        "date": "2026-12-26",
+        "slot": "morning",
+    }
+
+
+def test_parcel_refusal_distinct_from_messaging_optout(client):
+    cid = start(client)
+    post(client, cid, "parcel mat bhejo")
+    assert not client.app.state.desk.get(cid)["stopped"]
+    post(client, cid, "connect me to an agent")
+    assert client.app.state.desk.get(cid)["handoff"]

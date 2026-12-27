@@ -102,6 +102,7 @@ ALIASES = {
     "tommorow": "tomorrow",
     "tommorrow": "tomorrow",
     "mrng": "morning",
+    "mrning": "morning",
     "mornin": "morning",
     "evng": "evening",
     "evning": "evening",
@@ -145,9 +146,13 @@ def clean(t):
 
 
 def yes(t):
+    if re.search(r"[?？؟]", t):
+        return False
     return bool(
         re.fullmatch(
-            r"(yes|yeah|confirm|confirmed|ok|okay|haan|han|ji|हाँ|हां|ஆம்|சரி|सही है|sahi hai)( (yes|correct|please|confirm|do it|sahi hai|sahi|सही है|सही|जी|சரி|kar do))?",
+            r"(yes|yeah|confirm|confirmed|ok|okay|haan|haanji|han|ji|हाँ|हां|ஆம்|சரி|सही है|sahi hai"
+            r"|go ahead|please proceed|ठीक है|சரி செய்யுங்கள்)"
+            r"( (yes|correct|please|confirm|do it|sahi hai|sahi|सही है|सही|जी|சரி|kar do))?",
             clean(t),
         )
     )
@@ -156,8 +161,13 @@ def yes(t):
 def stop(t):
     return bool(
         re.search(
-            r"^(?:please[ ,]+)?stop\b|\bstop[.! ]*$|\bstop (messaging|contacting|sending|texting)\b|unsubscribe|opt out|do not (contact|message)|don't message|band karo|mat bhejo|बंद करो|संदेश न भेजें|நிறுத்து|செய்தி அனுப்ப வேண்டாம்",
-            t.lower(),
+            r"\bopt[- ]?out\b|\b(?:dont|don't|do not) (?:send (?:me )?(?:any )?(?:more )?(?:messages|texts)|text me|contact me|message me)\b"
+            r"|\b(?:messages?|msgs?|sms|whatsapp|contact|text|call) (?:mat (?:karo|karna|bhejo|bhejna)|band (?:karo|kar do))\b"
+            r"|(?:मैसेज|संदेश|मेसेज|एसएमएस) (?:मत भेज|न भेज|मत कर|बंद कर)"
+            r"|(?:செய்திகள்|செய்தி|மெசேஜ்|குறுஞ்செய்தி) (?:அனுப்பாத|அனுப்ப வேண்டாம்|வேண்டாம்)"
+            r"|^(?:please[ ,]+)?stop\b|\bstop[.! ]*$|\bstop (messaging|contacting|sending|texting)\b"
+            r"|unsubscribe|(?:do not|don't|dont) message|band karo|बंद करो|நிறுத்து|^mat bhejo[.! ]*$",
+            t.lower().strip().replace("’", "'"),
         )
     )
 
@@ -165,13 +175,18 @@ def stop(t):
 def schedule(t):
     if re.search(r"\b(?:after|in)\s+(?:[4-9]|\d\d+|four|five|six|seven)\s+days?\b", t):
         return False, None
-    day = None
-    iso = re.search(r"\b\d{4}-\d\d-\d\d\b", t)
-    if iso and (
-        len(re.findall(r"\d{4}-\d\d-\d\d", t)) > 1
-        or re.search(r"tomorrow|today|कल|நாளை|sunday", t)
+    # A relative date or weekday must identify a single day.
+    dates = re.findall(
+        r"\b(?:day after tomorrow|today|tomorrow|kal|parso|aaj|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b"
+        r"|कल|आज|परसों|நாளை மறுநாள்|நாளை|இன்று|\b\d{4}-\d\d-\d\d\b",
+        t,
+    )
+    if len(dates) > 1 or re.search(
+        r"\b(?:at|by|before|after) \d{1,2}\b(?! days?\b)", t
     ):
         return False, None
+    day = None
+    iso = re.search(r"\b\d{4}-\d\d-\d\d\b", t)
     if iso:
         try:
             day = date.fromisoformat(iso[0])
@@ -197,16 +212,6 @@ def schedule(t):
         ):
             if name in t:
                 day = today() + timedelta(days=(i - today().weekday()) % 7)
-    if (
-        len(
-            re.findall(
-                r"\b(?:today|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday|kal|parso|aaj)\b",
-                t,
-            )
-        )
-        > 1
-    ):
-        return False, None
     if re.search("रविवार|ஞாயிறு|ravivar", t):
         return False, None
     slots = [
@@ -245,6 +250,8 @@ def address(d, text):
     )
     if not pin:
         pin = re.search(r"(?:^|\s)([0-9]{5,8})\b", text)
+    if not pin and re.search(r"\bpin(?:code)?\b|पिनकोड|பின்கோடு", text, re.I):
+        d.pop("pincode", None)
     if pin:
         d["pincode"] = next(value for value in pin.groups() if value)
         parts = [x.strip(" .") for x in text[: pin.start()].split(",")]
@@ -359,14 +366,45 @@ def propose(c, text, serves, interpret=None):
     if yes(text) or t == "[redacted]":
         return say(c, "redirect")
     if re.search(
-        "human agent|talk to a person|speak to someone|customer care|इंसान|மனிதர்", t
+        r"\b(?:human (?:agent|support)|talk to a person|speak to someone|customer care|real person"
+        r"|connect me to (?:an? )?(?:agent|human)|agent se baat|speak to (?:an? )?agent)\b"
+        r"|इंसान|மனிதர்",
+        t,
     ):
         c.update(state="review", review=True, handoff=True, draft={})
         return say(c, "review")
+    # Keep only a complete, explicit replacement after a rejected day.
+    correction = re.fullmatch(
+        r"(?:not (?:today|tomorrow)|(?:kal|aaj) (?:nahi|nhi)|(?:आज|कल) नहीं|(?:இன்று|நாளை) இல்லை)"
+        r"[ ,।]+(?:instead )?((?:today|tomorrow|aaj|kal|आज|कल|இன்று|நாளை) "
+        r"(?:morning|afternoon|evening|subah|shaam|dopahar|सुबह|दोपहर|शाम|காலை|மதியம்|மாலை))[.!।]*",
+        t,
+    )
+    if (
+        correction
+        and schedule(correction[1])[0] != schedule(t[: correction.start(1)])[0]
+    ):
+        t = correction[1]
     if re.search(
         r"\b(?:not|no|never|don.t|cannot|can.t|nahi|nhi|mat) (?:come |deliver |do |make it )?(?:kal|parso|aaj|shaam|subah|dopahar|after|before|tomorrow|today)\b"
         r"|\b(?:kal|parso|aaj|shaam|subah|dopahar) (?:ko )?(?:nahi|nhi|mat)\b"
         r"|(?:कल|आज|शाम|सुबह) नहीं|(?:நாளை|இன்று) இல்லை",
+        t,
+    ):
+        d.clear()
+        return say(c, "redirect")
+    # A denied attempt or a status question gives no instruction to write.
+    if re.search(
+        r"\b(?:didn.t|did not|never|haven.t|have not) (?:refuse|reject|cancel|decline)"
+        r"|\b(?:not|never|don.t|do not|no) (?:want to )?(?:refuse|decline|return|cancel|rejected|refused|cancelled|canceled)\b"
+        r"|\b(?:refuse|return|cancel|wapas|vapas) (?:nahi|mat|nhi)\b"
+        r"|\b(?:parcel|order|package|delivery) (?:ko )?mat bhejo\b|(?:पार्सल|ऑर्डर) मत भेज"
+        r"|\b(?:won.t|will not|can.t|cannot|not|never) (?:be )?(?:at home|home|available|there|free|around|able to receive)\b"
+        r"|\b(?:unavailable|out of town|away all day|not possible|not coming|don.t come|do not come)\b"
+        r"|\b(?:mat aana|mat ana|mat bhejna|mat bhej|nahi rahunga|nahi rahungi)\b"
+        r"|मत आना|मत भेज|नहीं आना|नहीं रहूँ|मना नहीं|வர வேண்டாம்|வராதீ|இருக்க மாட்டேன்"
+        r"|\b(?:when|why|whether|status|kab|kyun)\b.*\b(?:return|cancel|rto|wapas|prepaid)\b"
+        r"|\b(?:return|cancel|rto|wapas|prepaid)\b.*\b(?:status|kab|kyun)\b",
         t,
     ):
         d.clear()
@@ -383,7 +421,8 @@ def propose(c, text, serves, interpret=None):
         re.search(r"address|pincode|landmark|flat |house |घर|पता|முகவரி|\b\d{5,}\b", t)
     ) and not re.search(r"\d{4}-\d\d-\d\d", t)
     if (
-        (cancel and (day or slot or pay or addr))
+        (cancel and re.search(r"[?？؟]", t))
+        or (cancel and (day or slot or pay or addr))
         or (pay and (day or slot or addr))
         or re.search(
             r"\b(don't|do not|never|not|mat)\s+(return|cancel|deliver|send|book|change|pay|reschedule|tomorrow|in the|on)\b|\b(or|ya)\b|[?].*cancel",
@@ -399,7 +438,7 @@ def propose(c, text, serves, interpret=None):
         d.clear()
         return say(c, "redirect")
     if re.search(
-        r"\b(cancel|return|wapas)\s+(?:mat|nahi|nhi)|वापस मत|रद्द मत|திருப்பி அனுப்ப வேண்டாம்|(?:don't|do not) want (?:a )?(?:refund|return|prepaid|online)",
+        r"वापस मत|रद्द मत|திருப்பி அனுப்ப வேண்டாம்|(?:don't|do not) want (?:a )?(?:refund|return|prepaid|online)",
         t,
     ):
         d.clear()

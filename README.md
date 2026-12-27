@@ -45,7 +45,7 @@ The live smoke check uses one synthetic turn and an in-memory carrier. It verifi
 
 Try sending a valid ISO date, then “after my exams”, then “could you come after lunch?” The agent should ask for a time without guessing when exams end, then propose afternoon on the date you gave. Confirm with “yes” and check the timeline. Common shorthand such as “kl sham” and “tmrw mrng” also works offline on valid days. Two consecutive unrecognized replies flag the case for review and pause the bot. The desk can take over and STOP still works.
 
-Missing keys, invalid model replies, timeouts and rate limits fall back to local rules. One process allows at most 10 attempts per minute and 100 per rolling day, with a 60-second cooldown on HTTP 429. Counters reset on restart. Free-tier availability is governed by the account's [actual limits](https://console.groq.com/docs/rate-limits). Keep the account on the free plan for zero model spend. Review [Groq data controls](https://console.groq.com/docs/your-data) before handling real traffic.
+Missing keys, invalid model replies, timeouts and rate limits fall back to local rules. One process allows at most 6 attempts per minute and 80 per rolling day. HTTP 429 pauses new calls for at least 60 seconds and honors longer Retry-After values in seconds. The process caches up to 256 validated classifications by masked prompt digest and draft context. Counters and cache reset on restart. Run a single worker. Leave GROQ_API_KEY unset for a fully offline classifier during a high-volume replay. Free-tier availability is governed by the account's [actual limits](https://console.groq.com/docs/rate-limits). Keep the account on the free plan for zero model spend. Review [Groq data controls](https://console.groq.com/docs/your-data) before handling real traffic.
 
 ## Run against the sandbox
 
@@ -94,7 +94,7 @@ The ID is a bearer capability. An empty messages list means silence, including a
 | Integration | The App Runner sandbox returned 2,000 distinct cases over 40 pages. Rescanning page one preserved one opening per case. A client-side dropped success and an identical retry produced one provider booking. |
 | Conversation and write-back | The live browser run checked Hinglish correction, pincode, address, booking, timeline and STOP. Container smoke checked both evaluator endpoints across all four languages, including duplicate confirmation, return and pending prepaid conversion. A separate live Groq and sandbox run verified a multi-turn clarification followed by exactly one booking. |
 | Operator and safety | The offline browser run checked mobile chat, takeover, consent, filters, literal HTML rendering, metrics and the one-reminder handoff. Regression tests exercise credential isolation, operator restrictions and failed opt-out. |
-| Engineering | 150 offline tests passed, including simulated Groq responses. Coverage.py measured 100% statement and branch coverage in the five backend modules listed below. Browser and provider checks run separately. SQLite retained five demo cases after a container restart. |
+| Engineering | 153 offline tests passed, including simulated Groq responses. Coverage.py measured 100% statement and branch coverage in the five backend modules listed below. Browser and provider checks run separately. SQLite retained five demo cases after a container restart. |
 
 These results cover a local service and private sandbox tenants. Public HTTPS verification, hidden conversations and outbound calling are outside this run.
 

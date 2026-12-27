@@ -3,6 +3,7 @@
 import re
 import time
 from collections import deque
+from hashlib import sha256
 from threading import Lock
 from typing import Literal
 
@@ -85,6 +86,7 @@ class Groq:
         self.lock = Lock()
         self.calls = deque()
         self.pause_until = 0
+        self.cache = {}
 
     def reserve(self):
         # Avoid waiting on a rate limit while the customer is in chat.
@@ -94,8 +96,8 @@ class Groq:
                 self.calls.popleft()
             if (
                 now < self.pause_until
-                or len(self.calls) >= 100
-                or (len(self.calls) >= 10 and self.calls[-10] > now - 60)
+                or len(self.calls) >= 80
+                or (len(self.calls) >= 6 and self.calls[-6] > now - 60)
             ):
                 return False
             self.calls.append(now)
@@ -135,6 +137,15 @@ class Groq:
         context += ", slot " + (
             slot if slot in ("morning", "afternoon", "evening") else "missing"
         )
+        # Store only a digest of the filtered prompt and its validated enums.
+        # Local calendar and consent checks still run on every turn.
+        phrase = " ".join(words)
+        cache_key = sha256((context + "\n" + phrase).encode()).digest()
+        with self.lock:
+            cached = self.cache.get(cache_key)
+        if cached:
+            trace("Groq cache · " + cached.intent)
+            return cached
         if not self.reserve():
             trace("Groq limit · using rules")
             return None
@@ -145,7 +156,7 @@ class Groq:
             "max_completion_tokens": 384,
             "messages": [
                 {"role": "system", "content": SYSTEM + "\nContext: " + context},
-                {"role": "user", "content": " ".join(words)},
+                {"role": "user", "content": phrase},
             ],
             "response_format": {
                 "type": "json_schema",
@@ -165,8 +176,16 @@ class Groq:
                 trust_env=False,
             )
             if response.status_code == 429:
+                retry = response.headers.get("retry-after", "")
+                seconds = (
+                    int(retry)
+                    if retry.isascii() and retry.isdigit() and len(retry) <= 8
+                    else 60
+                )
                 with self.lock:
-                    self.pause_until = time.monotonic() + 60
+                    self.pause_until = max(
+                        self.pause_until, time.monotonic() + max(60, seconds)
+                    )
             response.raise_for_status()
             content = response.json()["choices"][0]["message"]["content"]
             result = Suggestion.model_validate_json(content)
@@ -177,5 +196,9 @@ class Groq:
             result = Suggestion(
                 intent="timing_unclear", day="unspecified", slot="unspecified"
             )
+        with self.lock:
+            if len(self.cache) >= 256:
+                self.cache.pop(next(iter(self.cache)))
+            self.cache[cache_key] = result
         trace("Groq classification · " + result.intent)
         return result

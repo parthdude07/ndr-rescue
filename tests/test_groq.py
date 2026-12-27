@@ -199,7 +199,7 @@ def test_quota_and_cooldown(monkeypatch):
         assert model.classify("after lunch", events.append) is None
     assert len(calls) == 1
     now[0] = 60
-    assert all(model.reserve() for _ in range(10))
+    assert all(model.reserve() for _ in range(6))
     assert not model.reserve()
     now[0] = 86401
     assert model.reserve()
@@ -377,3 +377,49 @@ def test_offline_timing_correction_cannot_reuse_old_slot(configured, monkeypatch
     assert "2026-12-22" in reply and "afternoon" in reply
     post(configured, cid, "yes")
     assert not configured.app.state.desk.live.results
+
+
+def test_cached_classification_respects_context(monkeypatch):
+    calls = provider(monkeypatch, answer(slot="afternoon"))
+    model = groq_intent.Groq("test-groq-key")
+    events = []
+    model.cache.update(dict.fromkeys(range(256)))
+    for has_date in (False, False, True):
+        assert (
+            model.classify("after lunch", events.append, has_date=has_date).slot
+            == "afternoon"
+        )
+    assert len(calls) == 2 and len(model.cache) == 256 and 0 not in model.cache
+    assert "Groq cache · reattempt" in events
+
+
+def test_exhausted_daily_budget_still_books_once(configured, monkeypatch):
+    calls = provider(monkeypatch, answer("return"))
+    desk = configured.app.state.desk
+    model = desk.interpreter
+    model.calls.extend([groq_intent.time.monotonic() - 120] * 80)
+    cid = start(configured)
+    reply = post(configured, cid, "tomorrow after my exams")[0]["text"]
+    assert "2026-12-22" in reply and "evening" in reply
+    assert not desk.get(cid)["proposal"] and not calls
+    post(configured, cid, "evening")
+    assert not desk.live.results
+    post(configured, cid, "yes")
+    post(configured, cid, "yes")
+    assert len(desk.live.results) == 1 and not calls
+
+
+def test_provider_retry_after(monkeypatch):
+    model = groq_intent.Groq("test-groq-key")
+    monkeypatch.setattr(groq_intent.time, "monotonic", lambda: 10)
+    monkeypatch.setattr(
+        groq_intent.httpx,
+        "post",
+        lambda *args, **kwargs: httpx.Response(
+            429,
+            headers={"retry-after": "180"},
+            request=httpx.Request("POST", groq_intent.ENDPOINT),
+        ),
+    )
+    assert model.classify("after lunch", lambda event: None) is None
+    assert model.pause_until == 190

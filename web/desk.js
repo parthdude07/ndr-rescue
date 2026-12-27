@@ -57,6 +57,38 @@ async function api(path = "", body) {
     );
   return r.json();
 }
+const costFields = [$("channelCost"), $("modelCost"), $("cost")];
+
+function spending(contacted, bookings) {
+  const cents = costFields.reduce(
+    (sum, field) => sum + Math.round(100 * (field.valueAsNumber || 0)),
+    0,
+  );
+  $("cohort").textContent =
+    contacted + " contacted · " + bookings + " verified re-attempts across the full queue";
+  $("estimate").textContent = "—";
+  if (costFields.some((field) => !field.validity.valid) || !Number.isSafeInteger(cents)) {
+    $("budget").textContent = "Enter non-negative costs with up to two decimal places.";
+    return;
+  }
+  if (costFields.every((field) => !field.value)) {
+    $("budget").textContent = "Enter pilot spend to compare with the ₹10 target.";
+    return;
+  }
+  const total = "₹" + (cents / 100).toFixed(2) + " total";
+  if (!bookings) {
+    $("budget").textContent = total + " · Waiting for a verified booking";
+    return;
+  }
+  $("estimate").textContent = "₹" + (cents / 100 / bookings).toFixed(2) + " / verified booking";
+  const difference = cents - bookings * 1000;
+  const comparison = difference === 0
+    ? "At the ₹10 threshold"
+    : "₹" + (Math.abs(difference) / 100).toFixed(2) +
+      (difference > 0 ? " above" : " below") + " the total budget at ₹10 per booking";
+  $("budget").textContent = total + " · " + comparison;
+}
+
 function metrics() {
   const contacted = cases.filter((c) => c.contacted).length;
   $("contact").textContent = contacted;
@@ -70,12 +102,7 @@ function metrics() {
   $("proxy").textContent = contacted
     ? ((100 * count("reattempt")) / contacted).toFixed(1) + "%"
     : "—";
-  const bookings = count("reattempt");
-  const cost = $("cost").valueAsNumber;
-  $("estimate").textContent =
-    bookings && cost >= 0
-      ? "₹" + (cost / bookings).toFixed(2) + " / verified booking"
-      : "—";
+  spending(contacted, count("reattempt"));
   const times = resolved
     .map((x) => x.resolved - x.created)
     .sort((a, b) => a - b);
@@ -157,6 +184,18 @@ async function detail() {
     c.city,
     languages[c.lang],
     reasons[c.reason] || c.reason,
+  ].join(" · ");
+  const permitted = {
+    reattempt: "new slot",
+    address: "address update",
+    "payment-mode": "prepaid request",
+    rto: "return",
+  };
+  $("policy").textContent = [
+    "Opening tone: " + c.tone,
+    "Languages: " + c.languages.map((code) => languages[code]).join(", "),
+    "Allowed changes: " + (c.allowed.map((key) => permitted[key]).join(", ") || "none"),
+    "STOP always applies.",
   ].join(" · ");
   $("take").hidden =
     c.owner || c.stopped || ["closed", "pending"].includes(c.state);
@@ -254,7 +293,7 @@ async function act(action, text = "-") {
     busy = false;
   }
 }
-$("cost").oninput = metrics;
+for (const field of costFields) field.oninput = metrics;
 $("seed").onclick = () => act("seed");
 $("take").onclick = () => act("take");
 $("operator").onsubmit = (e) => {

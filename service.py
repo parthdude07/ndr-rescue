@@ -252,7 +252,7 @@ class Desk:
                 city=event["address"]["city"],
                 reason=event["reason_code"],
                 source=source,
-                allowed=profile.get("allowed", sorted(dialog.STEPS)),
+                allowed=self.allowed_actions(event["brand"]),
                 denied="not order" in event.get("courier_remark", "").lower(),
                 lang=lang,
                 state="open",
@@ -337,9 +337,7 @@ class Desk:
             operation = f"{op['id']}-{op['index']}"
             previously_sent = op.get("sent", False)
             try:
-                if action != "opt-out" and action not in self.brands.get(
-                    c["brand"], {}
-                ).get("allowed", dialog.STEPS):
+                if action != "opt-out" and action not in self.allowed_actions(c["brand"]):
                     raise Failure(403, op.get("sent", False))
                 if action == "reattempt" and not dialog.allowed(
                     dialog.date.fromisoformat(body["date"])
@@ -447,10 +445,11 @@ class Desk:
             self.log(c, "Agent", reply)
             return reply
 
+    def allowed_actions(self, brand):
+        return self.brands.get(brand, {}).get("allowed", sorted(dialog.STEPS))
+
     def prepare(self, c, text):
-        c["allowed"] = self.brands.get(c["brand"], {}).get(
-            "allowed", sorted(dialog.STEPS)
-        )
+        c["allowed"] = self.allowed_actions(c["brand"])
 
         def interpret(message):
             draft = c["draft"]

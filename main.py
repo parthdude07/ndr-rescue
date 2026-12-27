@@ -232,6 +232,7 @@ def create(provider=None, workers=True):
     @app.get("/api/ops/{cid}", dependencies=[Depends(auth)])
     def detail(cid: str):
         c = own(cid)
+        c["allowed"] = desk.allowed_actions(c["brand"])
         return {"case": c, "events": desk.history(c)}
 
     @app.post("/api/ops/{cid}/{action}", dependencies=[Depends(auth)])

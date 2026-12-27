@@ -32,6 +32,13 @@ def check_browser(url, password):
         expect(desk.locator("#total")).to_have_text("1")
         desk.locator("#reason").select_option("CUSTOMER_REFUSED")
         expect(desk.locator("#summary")).to_contain_text("Arc")
+        desk.locator(".brand-rules summary").click()
+        expect(desk.locator("#policy")).to_have_text(
+            "Opening tone: formal · Languages: தமிழ் · Allowed changes: new slot · STOP always applies."
+        )
+        desk.locator("#cost").fill("18")
+        expect(desk.locator("#budget")).to_contain_text("Waiting for a verified booking")
+        desk.locator("#cost").fill("")
         desk.locator("#take").click()
         expect(desk.locator("#operator")).to_be_visible()
         customer.goto(url + desk.locator("#chat").get_attribute("href"))
@@ -69,10 +76,23 @@ def check_browser(url, password):
         expect(desk.locator("#estimate")).to_have_text("—")
         desk.locator("#cost").fill("18")
         expect(desk.locator("#estimate")).to_contain_text("₹18.00")
+        desk.locator("#channelCost").fill("2.55")
+        desk.locator("#modelCost").fill("0.45")
+        expect(desk.locator("#estimate")).to_contain_text("₹21.00")
+        expect(desk.locator("#budget")).to_contain_text("₹11.00 above")
+        desk.locator("#cost").fill("7")
+        expect(desk.locator("#budget")).to_contain_text("At the ₹10 threshold")
+        desk.locator("#cost").fill("6")
+        expect(desk.locator("#budget")).to_contain_text("₹1.00 below")
+        desk.locator("#modelCost").fill("-1")
+        expect(desk.locator("#estimate")).to_have_text("—")
+        desk.locator("#modelCost").fill("0.45")
         desk.locator("#lang").select_option("")
         desk.locator("#reason").select_option("")
         desk.locator("#state").select_option("resolved")
         expect(desk.locator("#total")).to_have_text("1")
+        expect(desk.locator("#estimate")).to_contain_text("₹9.00")
+        expect(desk.locator("#cohort")).to_contain_text("5 contacted")
         desk.locator("#timeline").click()
         expect(desk.locator("#events")).to_contain_text("Desk takeover")
         expect(desk.locator("#events")).not_to_contain_text("<b>help</b>")
@@ -83,6 +103,8 @@ def check_browser(url, password):
         expect(desk.locator("#total")).to_have_text("4")
         desk.locator("#query").fill("Indigo")
         expect(desk.locator("#total")).to_have_text("1")
+        expect(desk.locator("#estimate")).to_contain_text("₹9.00")
+        expect(desk.locator("#cohort")).to_contain_text("5 contacted")
         desk.locator("#timeline").click()
         expect(desk.locator("#events")).to_contain_text("No response")
         expect(desk.locator("#events small").filter(has_text="Reminder")).to_have_count(
@@ -101,7 +123,7 @@ if __name__ == "__main__":
             DATA_KEY=Fernet.generate_key().decode(),
             DB_PATH=tmp + "/desk.db",
             TMS_API_KEY="",
-            BRANDS_JSON="{}",
+            BRANDS_JSON='{"Arc":{"tone":"formal","languages":["ta"],"allowed":["reattempt"]}}',
             REMINDER_SECONDS="3",
             ENABLE_EVAL_ROUTES="0",
         )

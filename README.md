@@ -55,6 +55,13 @@ Visit http://127.0.0.1:8000/ and sign in as **desk** with the value of OPS_PASSW
 4. On a second case click **Take over**, send a desk reply and verify it on mobile. Enter `tomorrow morning` on a valid day and click **Propose change**. The customer must affirm in chat before **Apply approved** appears. Corrections need a fresh proposal. Send STOP on a third case. Inspect the opt-out event and closed composer. Leave another case silent for two reminder intervals.
 5. **Ops head** asks why a courier received a wrong slot. **Engineer** checks the original failure, latest customer correction, confirmation, write times and shipment timeline together. Take over immediately, ask dispatch to hold the run, and freeze the affected action for the brand. Verify the actual booking before discussing a replacement. Get fresh consent and have authorized dispatch correct it if the shipment is still editable. Escalate a locked run. Search the same time window, brand and action for repeated bookings, wrong slots and mismatched consent. Reconcile each with dispatch and record corrections. Review the first-week measures in the discovery note.
 
+### Bonus walkthrough
+
+- **Cost per rescue.** After one verified booking, scroll to **Pilot cost per rescue**. Enter ₹2.55 for the channel, ₹0.45 for the model and ₹6 for staff and hosting. The desk shows ₹9 per verified booking and ₹1 below the ₹10 budget for this cohort. These values are illustrative. Change a queue filter to check that the full-cohort denominator stays fixed.
+- **Brand rules.** For a fresh local demo, set `export BRANDS_JSON='{"Arc":{"tone":"formal","languages":["ta"],"allowed":["reattempt"]}}'` before launch. Open the Arc refusal and expand **Brand rules**. Check the formal Tamil opening, try a return and confirm the desk handles the restricted action. STOP remains available.
+- **Languages and pincode.** In a fresh case, try `आज शाम` or `இன்று மாலை` on an eligible day. Verify the localized proposal and confirm in the same script. The local provider simulates a blocked `999999`. Use the [sandbox smoke test](smoke.py) for the real carrier pincode lookup and address write.
+- **Offline evaluation.** Run [the replay](#verification) with the original archive. The [aggregate table](docs/replay.md) reports outcome and detailed checks by language and failure reason.
+
 ## AI usage log
 
 | Phase | Tool | Work and verification |
@@ -206,7 +213,7 @@ SQLite keeps encrypted chat bodies and provider credentials under DATA_KEY. On s
 
 ## Reading the desk
 
-Contacted counts distinct NDRs with a web opening. Resolved counts the first verified operational change per NDR, including pending prepaid requests, excluding opt-out. The action counts can overlap. Median time uses ingestion and first verified change. The rescue proxy is cases with a verified booking divided by contacted cases. Actual successful deliveries require later scans. Enter total spend for the loaded cohort to calculate ₹ per verified booking. Example assumptions for 100 chats are ₹50 outreach, ₹20 infrastructure, ₹20 desk time, ₹0 model cost and ₹0 assumed sandbox fees. Ten bookings yield ₹9 per booking. Compare freight savings separately against incremental deliveries.
+Contacted counts distinct NDRs with a web opening. Resolved counts the first verified operational change per NDR, including pending prepaid requests, excluding opt-out. The action counts can overlap. Median time uses ingestion and first verified change. The rescue proxy is cases with a verified booking divided by contacted cases. Actual successful deliveries require later scans. The cost panel divides combined channel and provider spend, model charges, staff and hosting by the number of distinct cases with a verified re-attempt. Enter totals for the full loaded cohort. Filters change the queue and leave the denominator fixed. Missing inputs count as zero after the first entry. Inputs stay in the open browser tab and reset on reload. For 100 chats, ₹50 outreach, ₹20 infrastructure, ₹20 desk time and ₹0 model charges yield ₹9 per booking at ten bookings. Freight savings require incremental delivered shipments against a control group.
 
 ### Pilot boundaries
 

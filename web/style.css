@@ -122,6 +122,7 @@ input:focus-visible {
   border: 0;
 }
 #seed {
+  margin-left: auto;
   background: #d1f5e7;
   color: #12453f;
 }

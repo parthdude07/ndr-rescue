@@ -221,7 +221,7 @@ async function refresh() {
         node("li", a.state + " · TMS operation " + a.reference + "-" + a.step),
       ),
     );
-    $("source").textContent = data.demo ? "Local demo" : "TMS sandbox";
+    $("source").hidden = data.demo;
     $("seed").hidden = !data.demo;
     $("sync").textContent = "● Live · " + new Date().toLocaleTimeString();
     for (const k of ["reason", "state", "lang"]) {

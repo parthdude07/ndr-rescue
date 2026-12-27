@@ -24,6 +24,8 @@ def check_browser(url, password):
         desk.set_default_timeout(15000)
         expect.set_options(timeout=15000)
         desk.goto(url)
+        expect(desk.locator("#seed")).to_be_visible()
+        expect(desk.locator("#source")).to_be_hidden()
         desk.locator("#seed").click()
         expect(desk.locator("#contact")).to_have_text("5")
         desk.locator("#lang").select_option("ta")

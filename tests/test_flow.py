@@ -46,6 +46,7 @@ def client(tmp_path, monkeypatch):
     monkeypatch.delenv("TMS_API_KEY", raising=False)
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
     monkeypatch.delenv("BRANDS_JSON", raising=False)
+    monkeypatch.delenv("TRUST_CUSTOMER_PHONES", raising=False)
     monkeypatch.setenv("REMINDER_SECONDS", "1800")
     monkeypatch.setattr(dialog, "today", lambda: date(2026, 12, 25))
     return TestClient(main.create(Fake(), workers=False))
@@ -982,3 +983,166 @@ def test_parcel_refusal_distinct_from_messaging_optout(client):
     assert not client.app.state.desk.get(cid)["stopped"]
     post(client, cid, "connect me to an agent")
     assert client.app.state.desk.get(cid)["handoff"]
+
+
+def test_stop_suppresses_parallel_cases_within_tenant(client):
+    desk = client.app.state.desk
+    first = start(client)
+    other = start(client, "different-account")
+    pending = desk.ingest("private", event() | {"ndr_id": "second"}, "sandbox")
+    active = desk.ingest("private", event() | {"ndr_id": "third"}, "sandbox")
+    desk.turn(first, "today evening")
+    desk.stage(
+        pending,
+        [dict(action="reattempt", body={"date": "2026-12-25", "slot": "evening"})],
+    )
+    assert not desk.turn(active["id"], "STOP")
+    desk.delay = 0
+    desk.tick()
+    for cid in (first, pending["id"], active["id"]):
+        case = desk.get(cid)
+        assert case["stopped"] and not case["proposal"] and not case["reminder"]
+        assert not desk.turn(cid, "yes")
+        assert not desk.opening_text(case)
+        with pytest.raises(main.HTTPException):
+            desk.operator(cid, "take", "-")
+    assert (
+        desk.get(pending["id"])["previous_operation"]
+        and desk.get(pending["id"])["review"]
+    )
+    assert len(desk.live.results) == 1
+    assert not desk.get(other)["stopped"] and post(client, other, "today morning")
+
+
+def test_private_transcript_and_legacy_migration(client):
+    desk = client.app.state.desk
+    cid = start(client)
+    msg = "Flat 41, Blue Road, near Library, pincode 560038"
+    assert "Blue Road" in post(client, cid, msg)[0]["text"]
+    post(client, cid, "yes")
+    assert "Blue Road" in str(desk.history(desk.get(cid)))
+    assert "Blue Road" not in str(
+        [tuple(r) for r in desk.db.execute("SELECT * FROM events")]
+    )
+    assert b"Blue Road" not in b"".join(
+        r[0] for r in desk.db.execute("SELECT body FROM messages")
+    )
+    with desk.tx() as db:
+        db.execute(
+            "INSERT INTO events(cid,at,kind,text) VALUES(?,1,'Customer','Example Road')",
+            (cid,),
+        )
+    fresh = Desk(desk.db.execute("PRAGMA database_list").fetchone()[2], Fake())
+    assert fresh.history(fresh.get(cid))[-1]["text"] == "Example Road"
+    assert (
+        fresh.db.execute(
+            "SELECT text FROM events ORDER BY seq DESC LIMIT 1"
+        ).fetchone()[0]
+        == "[masked]"
+    )
+    fresh.db.close()
+
+
+@pytest.mark.parametrize(
+    "secret",
+    [
+        "my number is +91 98765 43210",
+        "name@example.org",
+        "ओटीपी 456789",
+        "கடவுச்சொல் 1234",
+    ],
+)
+def test_credentials_and_contact_data_are_redacted(client, secret):
+    cid = start(client)
+    desk = client.app.state.desk
+    post(client, cid, secret)
+    history = desk.history(desk.get(cid))
+    assert secret not in str(history) and any(
+        e["text"] == "[redacted]" for e in history
+    )
+    assert not desk.live.results
+
+
+@pytest.mark.parametrize(
+    "request_text",
+    ["paise wapas chahiye", "पैसे वापस चाहिए", "பணம் திரும்ப வேண்டும்", "free shipping"],
+)
+def test_incentive_policy_applies_to_customer_and_operator(client, request_text):
+    desk = client.app.state.desk
+    c = desk.ingest("demo", event(), "demo")
+    cid = c["id"]
+    reply = desk.turn(cid, request_text)
+    assert reply == dialog.say(desk.get(cid), "policy")
+    desk.operator(cid, "take", "-")
+    with pytest.raises(main.HTTPException) as exc:
+        desk.operator(cid, "send", request_text)
+    assert exc.value.status_code == 422 and not desk.demo.results
+
+
+def test_contact_suppression_scoped_normalized_and_persistent(client):
+    desk = client.app.state.desk
+
+    def add(awb, phone, key="test-tenant", **flags):
+        record = event(awb)
+        record["customer"]["phone"] = phone
+        return desk.ingest(key, record | flags, "sandbox")
+
+    phone = "9876543210"
+    demo = add("A", phone)
+    desk.trust_phones = True
+    first = add("B", "+91 98765-43210")
+    second = add("C", phone)
+    assert not desk.turn(first["id"], "STOP")
+    assert desk.get(second["id"])["stopped"] and add("D", "0" + phone)["stopped"]
+    assert not desk.get(demo["id"])["stopped"]
+    assert not add("E", phone, "other")["stopped"]
+    assert not add("F", "98xxxx3210")["stopped"]
+    assert not add("G", "9876543211")["stopped"]
+    assert phone.encode() not in desk.db.serialize()
+    assert len(desk.live.results) == 1
+    assert add("H", "9876543211", opted_out=True)["stopped"]
+    assert desk.get(add("G", "9876543211")["id"])["stopped"]
+    with pytest.raises(main.HTTPException) as exc:
+        desk.turn("missing", "test")
+    assert exc.value.status_code == 404
+
+
+@pytest.mark.parametrize(
+    "reason,actions,prompt",
+    [
+        ("COD_NOT_READY", ["payment-mode"], "payment-mode"),
+        ("CUSTOMER_REFUSED", ["rto"], "rto"),
+        ("CUSTOMER_NOT_ORDERED", ["address"], "review"),
+        ("COD_NOT_READY", [], "review"),
+    ],
+)
+def test_brand_opening_only_offers_permitted_choices(client, reason, actions, prompt):
+    desk = client.app.state.desk
+    desk.brands = {"Test": {"allowed": actions, "languages": ["ta"], "tone": "formal"}}
+    case = desk.ingest("demo", event() | dict(reason_code=reason), "demo")
+    assert case["lang"] == "ta" and desk.opening_text(case) == dialog.say(
+        case, "formal"
+    ) + " " + dialog.say(case, prompt)
+    assert not case["proposal"] and not desk.demo.results
+    assert case["review"] == (prompt == "review")
+
+
+def test_brand_languages_must_be_a_list(client, monkeypatch):
+    monkeypatch.setenv("BRANDS_JSON", '{"Test":{"languages":"hi"}}')
+    with pytest.raises(ValueError, match="brand preferences"):
+        Desk(":memory:", Fake())
+
+
+def test_poll_reconciles_provider_optout_without_extra_write(client):
+    desk = client.app.state.desk
+    cid = start(client)
+    post(client, cid, "today morning")
+    updated = desk.ingest("private", event() | {"opted_out": True}, "sandbox")
+    assert updated["id"] == cid and updated["stopped"] and not updated["proposal"]
+    assert not post(client, cid, "yes")
+    assert desk.ingest("private", event(), "sandbox")["stopped"]
+    assert not desk.live.results
+    assert (
+        sum(e["kind"] == "Provider reported opt-out" for e in desk.history(updated))
+        == 1
+    )

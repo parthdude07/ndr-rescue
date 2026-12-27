@@ -71,10 +71,10 @@ function metrics() {
     ? ((100 * count("reattempt")) / contacted).toFixed(1) + "%"
     : "—";
   const bookings = count("reattempt");
-  const cost = Number($("cost").value);
+  const cost = $("cost").valueAsNumber;
   $("estimate").textContent =
     bookings && cost >= 0
-      ? "₹" + (cost / bookings).toFixed(2) + " / booking"
+      ? "₹" + (cost / bookings).toFixed(2) + " / verified booking"
       : "—";
   const times = resolved
     .map((x) => x.resolved - x.created)
@@ -205,7 +205,7 @@ async function detail() {
     );
     line.append(
       node("small", e.kind + " · " + time),
-      document.createTextNode(e.text),
+      document.createTextNode(timeline && e.text ? "Message in chat" : e.text),
     );
     area.append(line);
   }

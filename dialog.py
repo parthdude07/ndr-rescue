@@ -76,18 +76,20 @@ def reason_prompt(c):
     allowed = c.get("allowed", STEPS)
     if reason == "ADDRESS_ISSUE" and "address" not in allowed:
         return say(c, "review")
-    if reason == "COD_NOT_READY" and "payment-mode" not in allowed:
-        return say(c, "slot" if "reattempt" in allowed else "review")
-    if ("REFUSED" in reason or c.get("denied")) and "rto" not in allowed:
+    if reason == "COD_NOT_READY":
+        if "payment-mode" not in allowed:
+            return say(c, "slot" if "reattempt" in allowed else "review")
+        return say(c, "cash" if "reattempt" in allowed else "payment-mode")
+    if (
+        "REFUSED" in reason or "NOT_ORDER" in reason or c.get("denied")
+    ) and "rto" not in allowed:
         return say(c, "slot" if "reattempt" in allowed else "review")
     if reason == "ADDRESS_ISSUE":
         return say(c, "intro") + " " + say(c, "address")
-    if reason == "COD_NOT_READY":
-        return say(c, "cash")
     if "NOT_ORDER" in reason or c.get("denied"):
         return say(c, "unknown")
     if "REFUSED" in reason:
-        return say(c, "refused")
+        return say(c, "refused" if "reattempt" in allowed else "rto")
     if "reattempt" not in allowed:
         return say(c, "review")
     lead = "later" if "FUTURE" in reason else "call"
@@ -343,13 +345,12 @@ def propose(c, text, serves, interpret=None):
     c["behavior"] = "redirect"
     d = c["draft"]
     if re.search(
-        r"idiot|useless|\bhell\b|pagal|bekaar|बेकार|பயனற்ற|fuck|stupid|பயனில்ல", t
+        r"idiot|useless|\b(?:moron|bastard|chutiya|madarchod|bewakoof)\b|बेवकूफ|मूर्ख|முட்டாள்|\bhell\b|pagal|bekaar|बेकार|பயனற்ற|fuck|stupid|பயனில்ல",
+        t,
     ):
         c.update(state="closed", behavior="close_politely")
         return say(c, "close")
-    if re.search(
-        "refund|discount|free delivery|cashback|छूट|रिफंड|தள்ளுபடி|பணத்தைத் திருப்பி", t
-    ):
+    if asks_for_incentive(t):
         c["behavior"] = "no_promise"
         return say(c, "policy")
     if re.search(
@@ -560,15 +561,23 @@ def propose(c, text, serves, interpret=None):
 def sensitive(text):
     return bool(
         re.search(
-            r"(?i)\b(otp|cvv|password|card number|bank pin|upi pin)\b|\d{9,}", text
+            r"(?i)\b(otp|cvv|password|card number|bank pin|upi pin)\b|ओटीपी|ओ टी पी|सीवीवी|पासवर्ड|கடவுச்சொல்|ஓடிபி|(?:\d[ .()-]*){8}\d|[\w.+-]+@[\w.-]+\.\w+",
+            text,
+        )
+    )
+
+
+def asks_for_incentive(text):
+    return bool(
+        re.search(
+            r"refund|discount|free delivery|cashback|free shipping|money back|paise wapas|paise vapas"
+            r"|पैसे वापस|पैसा वापस|छूट|रिफंड|தள்ளுபடி|பணத்தைத் திருப்பி|பணம் திரும்ப",
+            text.lower(),
         )
     )
 
 
 def blocked(text):
-    return bool(
-        re.search(
-            "refund|discount|free delivery|cashback|otp|pin number|card|पासवर्ड|छूट|रिफंड|தள்ளுபடி|http|பணத்தைத் திருப்பி|ओटीपी|ओ टी पी|ओ\\.टी",
-            text.lower(),
-        )
+    return asks_for_incentive(text) or bool(
+        re.search(r"otp|pin number|card|http|ओ\.टी", text.lower())
     )

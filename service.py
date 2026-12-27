@@ -1,12 +1,14 @@
 """Single-process orchestration. SQLite transactions never span provider I/O."""
 
 import hashlib
+import hmac
 import json
 import os
+import re
 import secrets
 import sqlite3
 import time
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from threading import RLock
 
 from cryptography.fernet import Fernet
@@ -38,6 +40,9 @@ class Desk:
                 profile.get("language", "en") not in ("en", "hinglish", "hi", "ta")
                 or profile.get("tone", "standard")
                 not in ("standard", "friendly", "formal")
+                or not isinstance(
+                    profile.get("languages", dialog.LANGUAGES), (list, tuple)
+                )
                 or not profile.get("languages", dialog.LANGUAGES)
                 or not set(profile.get("languages", dialog.LANGUAGES))
                 <= set(dialog.LANGUAGES)
@@ -51,6 +56,10 @@ class Desk:
                 raise ValueError("Check brand preferences")
         self.demo = Demo()
         self.cipher = Fernet(os.environ.get("DATA_KEY") or Fernet.generate_key())
+        self.trust_phones = os.getenv("TRUST_CUSTOMER_PHONES", "0").lower() in (
+            "1",
+            "true",
+        )
         self.delay = int(os.getenv("REMINDER_SECONDS", "1800"))
         self.db.executescript("""
         PRAGMA journal_mode=WAL;
@@ -59,11 +68,34 @@ class Desk:
           UNIQUE(tenant,ndr));
         CREATE TABLE IF NOT EXISTS events(
           seq INTEGER PRIMARY KEY, cid TEXT, at REAL, kind TEXT, text TEXT);
+        CREATE TABLE IF NOT EXISTS messages(
+          seq INTEGER PRIMARY KEY REFERENCES events(seq), body BLOB NOT NULL);
+        CREATE TABLE IF NOT EXISTS contacts(
+          cid TEXT PRIMARY KEY REFERENCES cases(id), fingerprint BLOB NOT NULL);
+        CREATE INDEX IF NOT EXISTS by_contact ON contacts(fingerprint);
         CREATE INDEX IF NOT EXISTS by_case ON events(cid,seq);
         CREATE INDEX IF NOT EXISTS shipment ON cases(tenant,json_extract(data,'$.awb'));
         CREATE TABLE IF NOT EXISTS eval_links(id TEXT PRIMARY KEY, cid TEXT UNIQUE);
         CREATE TABLE IF NOT EXISTS cursor(tenant TEXT PRIMARY KEY,page INTEGER);
         """)
+
+        # Migrate legacy chat bodies atomically, keeping the original sequence.
+        with self.tx() as db:
+            legacy = db.execute(
+                """SELECT seq,text FROM events WHERE text!=''
+                   AND NOT EXISTS (SELECT 1 FROM messages WHERE messages.seq=events.seq)"""
+            ).fetchall()
+            for row in legacy:
+                self.store_message(db, row["seq"], row["text"])
+                db.execute(
+                    "UPDATE events SET text='[masked]' WHERE seq=?", (row["seq"],)
+                )
+
+    def store_message(self, db, seq, text):
+        db.execute(
+            "INSERT INTO messages(seq,body) VALUES(?,?)",
+            (seq, self.cipher.encrypt(text.encode())),
+        )
 
     @contextmanager
     def tx(self):
@@ -72,15 +104,46 @@ class Desk:
             with nullcontext() if self.db.in_transaction else self.db:
                 yield self.db
 
+    def contact_id(self, key, customer):
+        # Sandbox NDRs can share a dummy phone. Enable only for verified feeds.
+        if not self.trust_phones:
+            return None
+        number = re.sub(r"[ ()-]", "", str(customer.get("phone", "")))
+        match = re.fullmatch(r"(?:\+?91|0)?([6-9][0-9]{9})", number)
+        if not match:
+            return None
+        return hmac.digest(key.encode(), ("opt-out:" + match[1]).encode(), "sha256")
+
     def lock(self, cid):
-        return self.locks[hash(cid) % len(self.locks)]
+        with self.tx() as db:
+            row = db.execute(
+                """SELECT tenant,json_extract(data,'$.awb'),fingerprint FROM cases
+                   LEFT JOIN contacts ON contacts.cid=cases.id WHERE cases.id=?""",
+                (cid,),
+            ).fetchone()
+        if not row:
+            raise HTTPException(404)
+        return self.shipment_lock(*row)
+
+    @contextmanager
+    def shipment_lock(self, scope, awb, contact):
+        # Always acquire in stripe order to avoid deadlocks across shipments.
+        keys = {(scope, awb)}
+        if contact:
+            keys.add((scope, contact))
+        with ExitStack() as stack:
+            for index in sorted({hash(k) % len(self.locks) for k in keys}):
+                stack.enter_context(self.locks[index])
+            yield
 
     def log(self, c, kind, text=""):
         with self.tx() as db:
-            db.execute(
+            event = db.execute(
                 "INSERT INTO events(cid,at,kind,text) VALUES(?,?,?,?)",
-                (c["id"], time.time(), kind, text),
+                (c["id"], time.time(), kind, "[masked]" if text else ""),
             )
+            if text:
+                self.store_message(db, event.lastrowid, text)
             db.execute("UPDATE cases SET data=? WHERE id=?", (json.dumps(c), c["id"]))
 
     def get(self, cid):
@@ -92,13 +155,46 @@ class Desk:
 
     def history(self, c):
         with self.tx() as db:
-            return [
-                dict(r)
-                for r in db.execute(
-                    "SELECT seq,at,kind,text FROM events WHERE cid=? ORDER BY seq",
-                    (c["id"],),
-                )
-            ]
+            rows = db.execute(
+                """SELECT seq,at,kind,text,body FROM events LEFT JOIN messages USING(seq)
+                   WHERE cid=? ORDER BY seq""",
+                (c["id"],),
+            ).fetchall()
+        events = []
+        for row in rows:
+            event = dict(row)
+            body = event.pop("body")
+            if body:
+                event["text"] = self.cipher.decrypt(body).decode()
+            events.append(event)
+        return events
+
+    def suppress_related(self, db, c):
+        # The carrier write targets this AWB. Related chats are suppressed locally.
+        others = db.execute(
+            """SELECT data FROM cases WHERE tenant=(SELECT tenant FROM cases WHERE id=?)
+               AND (json_extract(data,'$.awb')=? OR id IN (
+                   SELECT cid FROM contacts WHERE fingerprint=(SELECT fingerprint FROM contacts WHERE cid=?)))
+               AND id!=?
+               AND json_extract(data,'$.stopped')=0""",
+            (c["id"], c["awb"], c["id"], c["id"]),
+        ).fetchall()
+        for row in others:
+            other = json.loads(row[0])
+            self.suppress(other, "Suppressed by related opt-out")
+
+    def suppress(self, c, reason):
+        if c["op"]:
+            c.update(review=True, previous_operation=c["op"], op=None)
+        c.update(
+            stopped=True,
+            state="stopped",
+            behavior="opt_out",
+            proposal=[],
+            approved=[],
+            draft={},
+        )
+        self.log(c, reason)
 
     def key(self, c):
         if c["source"] == "demo":
@@ -114,7 +210,8 @@ class Desk:
 
     def ingest(self, key, event, source):
         scope = tenant(key)
-        with self.tx() as db:
+        contact = self.contact_id(key, event["customer"])
+        with self.shipment_lock(scope, event["awb"], contact), self.tx() as db:
             existing = db.execute(
                 "SELECT data FROM cases WHERE tenant=? AND ndr=?",
                 (scope, event["ndr_id"]),
@@ -123,11 +220,17 @@ class Desk:
                 current = json.loads(existing[0])
                 if current["awb"] != event["awb"]:
                     raise Failure(409)
+                if event.get("opted_out") and not current["stopped"]:
+                    db.execute("BEGIN")
+                    self.suppress_related(db, current)
+                    self.suppress(current, "Provider reported opt-out")
                 return current
             opted_out = db.execute(
                 """SELECT 1 FROM cases WHERE tenant=? AND
-                json_extract(data,'$.awb')=? AND json_extract(data,'$.stopped')=1 LIMIT 1""",
-                (scope, event["awb"]),
+                (json_extract(data,'$.awb')=? OR id IN
+                    (SELECT cid FROM contacts WHERE fingerprint=?))
+                AND json_extract(data,'$.stopped')=1 LIMIT 1""",
+                (scope, event["awb"], contact),
             ).fetchone()
             profile = self.brands.get(event["brand"], {})
             lang = event["customer"].get("preferred_language") or profile.get(
@@ -176,12 +279,15 @@ class Desk:
                     json.dumps(c),
                 ),
             )
+            if contact:
+                db.execute("INSERT INTO contacts VALUES(?,?)", (c["id"], contact))
             opening = dialog.opening(c)
             if opening.endswith(dialog.say(c, "review")):
                 c.update(review=True, state="review")
             self.log(c, "Ingested")
             if opted_out or event.get("opted_out"):
                 c.update(stopped=True, state="stopped", contacted=False)
+                self.suppress_related(db, c)
                 self.log(c, "Opening suppressed by prior opt-out")
             else:
                 self.log(c, "Opening", opening)
@@ -286,13 +392,16 @@ class Desk:
             if lang in c.get("languages", dialog.LANGUAGES):
                 c["lang"] = lang
             if dialog.stop(text):
-                c.update(stopped=True, proposal=[], draft={}, behavior="opt_out")
+                c.update(
+                    stopped=True, proposal=[], approved=[], draft={}, behavior="opt_out"
+                )
                 if c["op"]:
                     c["review"] = True
                     c["previous_operation"] = c["op"]
                 # Persist suppression and the pending opt-out together.
                 with self.tx() as db:
                     db.execute("BEGIN")
+                    self.suppress_related(db, c)
                     self.log(c, "Customer", "STOP")
                     self.stage(c, [dict(action="opt-out", body={})])
                 return self.execute(c)
@@ -405,10 +514,11 @@ class Desk:
             return ""
         with self.tx() as db:
             row = db.execute(
-                "SELECT text FROM events WHERE cid=? AND kind='Opening' ORDER BY seq LIMIT 1",
+                """SELECT body FROM events JOIN messages USING(seq)
+                   WHERE cid=? AND kind='Opening' ORDER BY seq LIMIT 1""",
                 (c["id"],),
             ).fetchone()
-            return row[0] if row else ""
+            return self.cipher.decrypt(row[0]).decode() if row else ""
 
     def eval_id(self, c):
         with self.tx() as db:

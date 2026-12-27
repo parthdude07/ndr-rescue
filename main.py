@@ -120,9 +120,9 @@ def create(provider=None, workers=True):
                 **messages(opening),
             }
 
-        @app.post("/api/eval/conversations/{cid}/messages")
-        def message(cid: str, body: Message):
-            return messages(desk.turn(desk.eval_case(cid), body.text))
+        @app.post("/api/eval/conversations/{id}/messages")
+        def message(id: str, body: Message):
+            return messages(desk.turn(desk.eval_case(id), body.text))
 
     def chat(cid: str, x_chat: str = Header("")):
         c = desk.get(cid)

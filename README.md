@@ -2,9 +2,37 @@
 
 A last-mile desk can open a failed shipment, share its private web chat, watch a customer confirm a change and inspect the carrier response. One FastAPI process serves the desk, customer chat and assessment API. SQLite stores customer consent, operations and an ordered event trail. The core flow runs offline with synthetic cases. Groq can optionally interpret ambiguous replies.
 
-[Discovery and four-week scorecard](docs/discovery.md) · [Dialogue](dialog.py) · [Write path](service.py) · [Sandbox adapter](tms.py)
+[Architecture](ARCHITECTURE.md) · [Environment template](.env.example) · [Discovery and four-week scorecard](docs/discovery.md) · [Dialogue](dialog.py) · [Write path](service.py) · [Sandbox adapter](tms.py)
+
+## Reviewer access
+
+The public repository contains source and setup instructions. The [Docker deployment](#deploy-one-instance) needs a persistent volume and an HTTPS host. Public deployment and private-window verification of the hosted service are pending.
+
+| Role | Where to go | How to sign in |
+| --- | --- | --- |
+| Demo operator | [Local desk](http://127.0.0.1:8000/) | Use HTTP Basic username **desk** and the password chosen during setup. Use **+ Demo cases** to populate a fresh demo. |
+| Customer | Open **Customer chat** on a case and paste its full link into a private window. | The link includes a private token after the `#`. No separate customer account is required. |
+| Automated evaluator | [Two evaluator endpoints](#evaluator) | Enable `ENABLE_EVAL_ROUTES=1`. Start with your own sandbox credential, then use the returned conversation ID. The evaluator needs no desk credentials. |
+
+For a hosted test, share the deployment's **desk** password privately with the reviewer. Use a dedicated assessment instance with synthetic data. The desk can authorize writes with recorded consent. Leave TMS_API_KEY blank for demo cases. The evaluator still uses the tenant key supplied in its request.
+
+## Feature status
+
+| Area | Implementation and evidence |
+| --- | --- |
+| M1 · Discovery | [Pilot note](docs/discovery.md) covers users, workflow, scope, risks, baseline and four-week measures. |
+| M2 · Carrier client | Polling, pagination, throttling, retry and idempotent writes. Tests simulate a booking that succeeds before the response disappears. |
+| M3 · Customer chat | English, Hinglish, Hindi and Tamil. Collect and confirm a slot, address and landmark, prepaid request or return. One reminder precedes desk review for silence. |
+| M4 · Write-back | Verify each TMS response, record the outcome and flag ambiguous operations for review. |
+| M5 · Operations | Queue, filters, metrics, timeline, live chat and customer-approved operator proposals. |
+| M6 · Safety | Masked audit messages, encrypted chat bodies, filtered model prompts, consent controls and STOP. |
+| G1 · Replay and spend | [300-case replay](docs/replay.md) and ₹ per verified booking. Final delivery success requires subsequent scans. |
+| G2 · Brand settings | BRANDS_JSON controls opening tone, permitted actions and language preferences. |
+| Voice | Outside the pilot. The customer channel is web chat. |
 
 ## Run a five-minute demo
+
+The server reads exported environment variables. The following commands create the required settings in your shell. For repeat use, copy [.env.example](.env.example) to an ignored file such as .env.local, set the values privately and export them before startup.
 
 Use Bash and Python 3.12 with a fresh virtual environment. Run from this directory. Keep the generated values for later restarts of this database.
 
@@ -26,6 +54,16 @@ Visit http://127.0.0.1:8000/ and sign in as **desk** with the value of OPS_PASSW
 3. Run `python -m pytest -q -s -k commit_then_drop`. The mock records one provider-side booking and drops its response. The retry uses the persisted key and verifies the returned date and slot. With all responses lost, the case enters review and suppresses further automated bookings.
 4. On a second case click **Take over**, send a desk reply and verify it on mobile. Enter `tomorrow morning` on a valid day and click **Propose change**. The customer must affirm in chat before **Apply approved** appears. Corrections need a fresh proposal. Send STOP on a third case. Inspect the opt-out event and closed composer. Leave another case silent for two reminder intervals.
 5. **Ops head** asks why a courier received a wrong slot. **Engineer** checks the original failure, latest customer correction, confirmation, write times and shipment timeline together. Take over immediately, ask dispatch to hold the run, and freeze the affected action for the brand. Verify the actual booking before discussing a replacement. Get fresh consent and have authorized dispatch correct it if the shipment is still editable. Escalate a locked run. Search the same time window, brand and action for repeated bookings, wrong slots and mismatched consent. Reconcile each with dispatch and record corrections. Review the first-week measures in the discovery note.
+
+## AI usage log
+
+| Phase | Tool | Work and verification |
+| --- | --- | --- |
+| Discovery and implementation | OpenAI Codex | Inspected the brief, kickoff notes and sandbox contract. Assisted with the dialogue rules, TMS client, persistence, UI and documentation. Checked behavior against the supplied pilot cases and disposable sandbox shipments. |
+| Testing and review | OpenAI Codex | Added regression cases for corrections, multilingual consent, lost responses, tenant isolation, safety and quota exhaustion. Ran pytest, browser flows and the replay described under [Verification](#verification). |
+| Optional runtime classification | Groq, openai/gpt-oss-20b | Interprets eligible ambiguous messages. The app checks structured output, permitted actions and consent. Simulated responses cover provider failures. The sample replay runs locally. |
+
+Keep provider keys, pilot records and chat links out of public issues, screenshots and commits. The [architecture note](ARCHITECTURE.md) describes prompt filtering and case storage.
 
 ## Optional Groq fallback
 
@@ -52,6 +90,8 @@ Missing keys, invalid model replies, timeouts and rate limits fall back to local
 Create a disposable tenant using the sandbox documentation at https://em6eedf3kv.ap-south-1.awsapprunner.com/ with POST /v1/sandbox/tenants and a JSON name. Keep the returned api_key private. Set TMS_API_KEY for operator polling, then restart. The source switches automatically. Ingestion scans one page per interval, saves next_page after processing and cycles back to page one. The unique tenant fingerprint and ndr_id absorb overlapping pages. Mutable page offsets can delay cases until the next pass. Each ingestion writes an opening. Polling plus a two-second worker runs reminders, handoff and restart recovery. Link distribution is manual.
 
 ### Evaluator
+
+The start payload uses `awb` and `tms_api_key`. The next request uses the returned `conversation_id` in place of `{id}`. The [carrier action names](ARCHITECTURE.md#evaluator-contract-and-carrier-operations) match the TMS paths.
 
 Set ENABLE_EVAL_ROUTES=1 on the assessment service. With the default 0 the routes are absent. The following are HTTP bodies. Supply the actual key via a secret-aware client. The first lookup always uses the caller’s key against the live open NDR feed with the AWB filter. It checks the exact shipment and status, then deduplicates by provider NDR identity. A closed NDR without an open successor returns 404.
 
@@ -94,7 +134,7 @@ The ID is a bearer capability. An empty messages list means silence, including a
 | Integration | The App Runner sandbox returned 2,000 distinct cases over 40 pages. Rescanning page one preserved one opening per case. A client-side dropped success and an identical retry produced one provider booking. |
 | Conversation and write-back | The live browser run checked Hinglish correction, pincode, address, booking, timeline and STOP. Container smoke checked both evaluator endpoints across all four languages, including duplicate confirmation, return and pending prepaid conversion. A separate live Groq and sandbox run verified a multi-turn clarification followed by exactly one booking. |
 | Operator and safety | The offline browser run checked mobile chat, takeover, consent, filters, literal HTML rendering, metrics and the one-reminder handoff. Regression tests exercise credential isolation, operator restrictions and failed opt-out. |
-| Engineering | 207 offline tests passed, including simulated Groq responses, multilingual opt-outs, ambiguous consent and corrected slots. Coverage.py measured 100% statement and branch coverage in the five backend modules listed below. Browser and provider checks run separately. SQLite retained five demo cases after a container restart. |
+| Engineering | 208 offline tests passed, including simulated Groq responses, multilingual opt-outs, ambiguous consent and corrected slots. Coverage.py measured 100% statement and branch coverage in the five backend modules listed below. Browser and provider checks run separately. SQLite retained five demo cases after a container restart. |
 
 These results cover a local service and private sandbox tenants. Public HTTPS verification, hidden conversations and outbound calling are outside this run.
 
@@ -126,6 +166,8 @@ The browser test starts a temporary local instance, ingests a freshly looked-up 
 
 ## Deploy one instance
 
+The Dockerfile runs the API and web UI together. Set the secrets from the [environment template](.env.example) in the hosting platform. Set DB_PATH=/data/rescue.db on the mounted volume. Use a fresh DATA_KEY for the assessment volume and keep the same key for all later starts.
+
 ```bash
 docker build -t ndr-rescue:pilot .
 docker run -d --name rescue -p 127.0.0.1:8000:8000 \
@@ -135,6 +177,17 @@ curl -fsS http://127.0.0.1:8000/health
 ```
 
 On a Docker host, attach the volume at /data writable by UID 10001. Route HTTPS to port 8000, allow outbound sandbox HTTPS and give requests enough time for the rolling quota. Run one process and one replica. Disable request and error payload logging, access paths, header capture and analytics at the reverse proxy. Inject secrets at runtime. Disable the evaluator routes after assessment. The image runs unprivileged.
+
+### Private-window check before submission
+
+1. Open the hosted HTTPS URL ending in /health in a fresh private window. Expect HTTP 200 and `{"ok":true}`.
+2. Open the root URL, sign in as **desk** with the privately shared test password, and open a synthetic shipment. Paste its Customer chat link into another fresh browser session. Verify a reply appears in the desk and the timeline.
+3. Run [smoke.py](smoke.py) with APP_URL set to the public origin and SMOKE_KEY supplied privately for a disposable sandbox tenant. This creates test shipments and verifies both evaluator routes through the public proxy.
+4. Submit the service origin. Keep the private chat URL, API key and operator password out of the public README.
+
+### Environment variables
+
+In Bash, run `set -a`, then `source .env.local`, then `set +a` to load a trusted local copy. Quote JSON values in single quotes. Exported values apply to new processes.
 
 | Variable | Meaning |
 | --- | --- |

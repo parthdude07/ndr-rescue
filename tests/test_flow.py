@@ -75,6 +75,13 @@ def post(client, cid, text):
     return r.json()["messages"]
 
 
+def test_evaluator_route_templates(client):
+    paths = {
+        route.path for route in client.app.routes if route.path.startswith("/api/eval/")
+    }
+    assert paths == {"/api/eval/conversations", "/api/eval/conversations/{id}/messages"}
+
+
 def test_scope(client, monkeypatch):
     cid = start(client)
     assert start(client) == cid != start(client, "other")

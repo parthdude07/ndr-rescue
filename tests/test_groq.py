@@ -155,7 +155,7 @@ def test_failed_or_conflicting_intent_preserves_rules(
     cid = start(configured)
     desk = configured.app.state.desk
     reply = post(configured, cid, "tomorrow after lunch")[0]["text"]
-    assert reply == dialog.say(desk.get(cid), "slot")
+    assert reply == dialog.say(desk.get(cid), "askTime").format(date="2026-12-22")
     post(configured, cid, "yes")
     assert not desk.live.results and len(calls) == 1
     assert "redact this" not in str(desk.history(desk.get(cid))) + caplog.text
@@ -229,3 +229,151 @@ def test_ambiguous_time_gets_localized_slot_question(configured, monkeypatch):
     case = configured.app.state.desk.get(cid)
     assert reply == dialog.say(case, "slot")
     assert not case["proposal"]
+
+
+@pytest.mark.parametrize(
+    "turn,fragment",
+    [
+        ("bhai kl sham ko de dena plz", "shaam"),
+        ("tmrw mrng please", "morning"),
+        ("tommorow evning", "evening"),
+        ("ghar nahi tha, kal dophr mein bhej do", "dopahar"),
+    ],
+)
+def test_shorthand_never_confirms(configured, monkeypatch, turn, fragment):
+    calls = provider(monkeypatch, answer("return"))
+    cid = start(configured)
+    desk = configured.app.state.desk
+    reply = post(configured, cid, turn)[0]["text"]
+    assert "2026-12-22" in reply and fragment in reply
+    assert not calls and not desk.live.results
+    post(configured, cid, "yesss")
+    post(configured, cid, "yes")
+    assert not desk.live.results
+
+
+@pytest.mark.parametrize(
+    "turn", ["kl nahi", "not tmrw", "shaam ko mat", "कल नहीं", "நாளை இல்லை"]
+)
+def test_negated_correction_clears_draft(configured, monkeypatch, turn):
+    calls = provider(monkeypatch, answer("return"))
+    cid = start(configured)
+    post(configured, cid, "tomorrow morning")
+    post(configured, cid, turn)
+    post(configured, cid, "yes")
+    desk = configured.app.state.desk
+    assert not desk.live.results and not calls and not desk.get(cid)["draft"]
+
+
+def test_safe_context_and_repair(configured, monkeypatch):
+    calls = provider(monkeypatch, answer("timing_unclear"))
+    cid = start(configured)
+    desk = configured.app.state.desk
+    post(configured, cid, "tomorrow morning")
+    reply = post(configured, cid, "after my exams")[0]["text"]
+    assert "2026-12-22" in reply and "unsure" in reply
+    assert "Date supplied, slot morning" in calls[0]["messages"][0]["content"]
+    assert "2026-12-22" not in json.dumps(calls)
+    assert (
+        desk.get(cid)["draft"] == {"date": "2026-12-22"}
+        and not desk.get(cid)["proposal"]
+    )
+    post(configured, cid, "yes")
+    assert not desk.live.results
+    post(configured, cid, "evening")
+    post(configured, cid, "yes")
+    assert next(iter(desk.live.results.values()))["next_attempt"] == {
+        "date": "2026-12-22",
+        "slot": "evening",
+    }
+
+
+def test_college_request(configured, monkeypatch):
+    calls = provider(monkeypatch, answer(day="tomorrow", slot="afternoon"))
+    cid = start(configured)
+    reply = post(
+        configured, cid, "I'll be stuck at college tomorrow, can you come after lunch?"
+    )[0]["text"]
+    assert "2026-12-22" in reply and "afternoon" in reply
+    assert "[masked]" not in json.dumps(calls)
+    assert not configured.app.state.desk.live.results
+
+
+@pytest.mark.parametrize("intent", ["return", "unknown"])
+def test_masked_turn_only_clarifies(configured, monkeypatch, intent):
+    calls = provider(monkeypatch, answer(intent))
+    cid = start(configured)
+    post(configured, cid, "morning")
+    post(configured, cid, "please come when Asha finishes tomorrow")
+    assert not configured.app.state.desk.get(cid)["proposal"]
+    assert "[masked]" in json.dumps(calls) and "asha" not in json.dumps(calls).lower()
+    post(configured, cid, "yes")
+    assert not configured.app.state.desk.live.results
+
+
+@pytest.mark.parametrize(
+    "turn",
+    [
+        "come to Hill Road",
+        "come to ravi@example.com",
+        "please come 98765 43210",
+        "please come नहीं Asha",
+    ],
+)
+def test_private_context_not_sent(configured, monkeypatch, turn):
+    calls = provider(monkeypatch, answer("return"))
+    post(configured, start(configured), turn)
+    assert not calls
+
+
+def test_repair_counter_and_operator_consent(configured, monkeypatch):
+    calls = provider(monkeypatch, answer("return"))
+    desk = configured.app.state.desk
+    cid = start(configured)
+    post(configured, cid, "hmm")
+    assert "evening" in post(configured, cid, "evening")[0]["text"]
+    post(configured, cid, "hmm")
+    assert not desk.get(cid)["review"]
+    reply = post(configured, cid, "pardon")[0]["text"]
+    case = desk.get(cid)
+    assert case["review"] and case["state"] == "review" and not case["draft"]
+    assert reply == dialog.say(case, "review")
+    assert not post(configured, cid, "tomorrow morning")
+    assert not post(configured, cid, "yes")
+    assert not desk.opening_text(case) and not desk.live.results and not calls
+    assert (
+        sum(e["kind"] == "Repeated misunderstanding" for e in desk.history(case)) == 1
+    )
+    desk.operator(cid, "take", "-")
+    desk.operator(cid, "propose", "tomorrow evening")
+    assert not post(configured, cid, "yes")
+    desk.operator(cid, "apply", "-")
+    assert len(desk.live.results) == 1
+
+
+def test_stop_during_handoff(configured):
+    cid = start(configured)
+    post(configured, cid, "huh")
+    post(configured, cid, "eh")
+    assert not post(configured, cid, "STOP")
+    assert configured.app.state.desk.get(cid)["done"] == ["opt-out"]
+
+
+def test_no_key_uses_draft_without_guessing(configured, monkeypatch):
+    monkeypatch.delenv("GROQ_API_KEY")
+    with TestClient(create(Fake(), workers=False)) as client:
+        cid = start(client)
+        post(client, cid, "tomorrow")
+        reply = post(client, cid, "after my exams")[0]["text"]
+        assert "2026-12-22" in reply and "morning" in reply
+        assert not client.app.state.desk.get(cid)["proposal"]
+
+
+def test_offline_timing_correction_cannot_reuse_old_slot(configured, monkeypatch):
+    provider(monkeypatch, httpx.ReadTimeout("offline"))
+    cid = start(configured)
+    post(configured, cid, "morning")
+    reply = post(configured, cid, "tomorrow after my exams")[0]["text"]
+    assert "2026-12-22" in reply and "afternoon" in reply
+    post(configured, cid, "yes")
+    assert not configured.app.state.desk.live.results

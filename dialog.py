@@ -38,6 +38,9 @@ COPY = {
     "cash": "Cash wasn't ready. Switch to online payment or choose a new slot?|Cash ready nahi tha. Online pay karna hai ya naya slot chahiye?|नकद नहीं था। ऑनलाइन भुगतान या नया समय चाहिए?|பணம் தயாராக இல்லை. ஆன்லைனில் செலுத்தவா அல்லது நேரம் மாற்றவா?",
     "later": "You requested a later delivery.|Aapne baad mein delivery maangi thi.|आपने बाद में डिलीवरी मांगी थी।|பிறகு வழங்கச் சொன்னீர்கள்.",
     "slot": "Choose a date and morning, afternoon or evening. Today through +3 days IST, except Sunday.|Aaj se 3 din tak date aur subah, dopahar ya shaam batayein. Sunday band hai.|आज से तीन दिन तक तारीख और सुबह, दोपहर या शाम चुनें। रविवार बंद है।|இன்று முதல் மூன்று நாட்களுக்குள் தேதி, காலை, மதியம் அல்லது மாலை தேர்வு செய்யவும். ஞாயிறு விடுமுறை.",
+    "askTime": "For {date}, would morning, afternoon or evening work?|{date} ko subah, dopahar ya shaam theek rahega?|{date} को सुबह, दोपहर या शाम में से कौन सा समय ठीक रहेगा?|{date} அன்று காலை, மதியம் அல்லது மாலை எது வசதியாக இருக்கும்?",
+    "askDate": "Which date works for delivery in the {slot}? Choose today or the next three days, except Sunday.|{slot} ke liye kaunsi date theek hai? Aaj se 3 din tak, Sunday chhodkar.|{slot} के लिए कौन सी तारीख ठीक रहेगी? आज से तीन दिन तक, रविवार छोड़कर।|{slot} விநியோகத்திற்கு எந்தத் தேதி வசதியாக இருக்கும்? இன்று முதல் மூன்று நாட்களுக்குள், ஞாயிறு தவிர.",
+    "clarifyTime": "I’m unsure when you’ll be free.|Aap kab free honge, samajh nahi aaya.|आप कब खाली होंगे, यह साफ़ नहीं है।|எப்போது உங்களுக்கு வசதி என்று புரியவில்லை.",
     "pin": "Invalid pincode. Send six digits.|Pincode galat hai. 6 digit bhejiye.|गलत पिनकोड। छह अंक भेजें।|அஞ்சல் குறியீடு தவறு. ஆறு இலக்கங்கள் அனுப்பவும்.",
     "area": "We don't serve this pincode. Please correct it.|Yahan delivery nahi hai. Dusra pincode bhejiye.|यहाँ सेवा उपलब्ध नहीं है। पिनकोड सुधारें।|இங்கு சேவை இல்லை. வேறு அஞ்சல் குறியீடு தரவும்.",
     "check": "I couldn't verify serviceability. Please resend the pincode.|Pincode check nahi hua. Dobara bhejiye.|जाँच नहीं हुई। फिर पिनकोड भेजें।|சரிபார்க்க முடியவில்லை. மீண்டும் அனுப்பவும்.",
@@ -89,6 +92,34 @@ def reason_prompt(c):
         return say(c, "review")
     lead = "later" if "FUTURE" in reason else "call"
     return say(c, lead) + " " + say(c, "slot")
+
+
+# Only repair common scheduling shorthand. Consent and STOP use the original input.
+ALIASES = {
+    "tmrw": "tomorrow",
+    "tmr": "tomorrow",
+    "tomorow": "tomorrow",
+    "tommorow": "tomorrow",
+    "tommorrow": "tomorrow",
+    "mrng": "morning",
+    "mornin": "morning",
+    "evng": "evening",
+    "evning": "evening",
+    "aftnoon": "afternoon",
+    "kl": "kal",
+    "prso": "parso",
+    "subh": "subah",
+    "sham": "shaam",
+    "dophr": "dopahar",
+}
+
+
+def normalize(text):
+    return re.sub(
+        r"\b[a-z]+\b",
+        lambda m: ALIASES.get(m[0], m[0]),
+        text.lower().strip().replace("’", "'"),
+    )
 
 
 def language(t, previous):
@@ -270,6 +301,15 @@ def describe(c, plan: list[Step], *, completed=False):
     return " · ".join(labels)
 
 
+def schedule_question(c):
+    draft = c["draft"]
+    if "date" in draft and allowed(date.fromisoformat(draft["date"])):
+        return say(c, "askTime").format(date=draft["date"])
+    if "slot" in draft:
+        return say(c, "askDate").format(slot=say(c, draft["slot"]))
+    return say(c, "slot")
+
+
 def interpreted_request(suggestion, day):
     """Map validated enums back through the same checks as a typed request."""
     if not suggestion or suggestion.intent == "unknown":
@@ -291,7 +331,7 @@ def interpreted_request(suggestion, day):
 
 def propose(c, text, serves, interpret=None):
     """Every non-affirmative turn invalidates the previous proposal."""
-    t = text.lower().strip().replace("’", "'")
+    t = normalize(text)
     c["proposal"] = []
     c["behavior"] = "redirect"
     d = c["draft"]
@@ -316,13 +356,21 @@ def propose(c, text, serves, interpret=None):
     ):
         d.clear()
         return say(c, "redirect")
-    if yes(t) or t == "[redacted]":
+    if yes(text) or t == "[redacted]":
         return say(c, "redirect")
     if re.search(
         "human agent|talk to a person|speak to someone|customer care|इंसान|மனிதர்", t
     ):
-        c.update(state="review", review=True)
+        c.update(state="review", review=True, handoff=True, draft={})
         return say(c, "review")
+    if re.search(
+        r"\b(?:not|no|never|don.t|cannot|can.t|nahi|nhi|mat) (?:come |deliver |do |make it )?(?:kal|parso|aaj|shaam|subah|dopahar|after|before|tomorrow|today)\b"
+        r"|\b(?:kal|parso|aaj|shaam|subah|dopahar) (?:ko )?(?:nahi|nhi|mat)\b"
+        r"|(?:कल|आज|शाम|सुबह) नहीं|(?:நாளை|இன்று) இல்லை",
+        t,
+    ):
+        d.clear()
+        return say(c, "redirect")
     day, slot = schedule(t)
     cancel = bool(
         re.search(
@@ -367,8 +415,24 @@ def propose(c, text, serves, interpret=None):
             d.pop("date", None)
             d.pop("slot", None)
             return say(c, "slot")
-        if interpret and not (addr or d.get("collect") or slot):
-            request = interpreted_request(interpret(t), day)
+        if not (addr or d.get("collect") or slot):
+            suggestion = interpret(t) if interpret else None
+            # Discard the previous slot if a timing correction cannot be
+            # understood, even when the model is offline or out of quota.
+            if (
+                suggestion and suggestion.intent in ("unknown", "timing_unclear")
+            ) or re.search(
+                r"\b((?<!day )after|before|later|earlier|baad|pehle)\b|बाद|पहले|பிறகு|முன்",
+                t,
+            ):
+                d.pop("slot", None)
+            if suggestion and suggestion.intent == "timing_unclear":
+                if day:
+                    d["date"] = day.isoformat()
+                else:
+                    c["unclear"] = True
+                return say(c, "clarifyTime") + " " + schedule_question(c)
+            request = interpreted_request(suggestion, day)
             if request:
                 # No callback on this second pass. A model can only propose.
                 return propose(c, request, serves)
@@ -427,7 +491,7 @@ def propose(c, text, serves, interpret=None):
                 or not d.get("slot")
                 or not allowed(date.fromisoformat(d["date"]))
             ):
-                return say(c, "slot")
+                return schedule_question(c)
             plan.append(
                 dict(
                     action="reattempt",
@@ -437,12 +501,13 @@ def propose(c, text, serves, interpret=None):
                 )
             )
         if not plan:
-            return say(
-                c,
-                "slot"
-                if re.search("deliver|slot|chahiye|चाहिए|வேண்டும்", t)
-                else "redirect",
-            )
+            if re.search("deliver|slot|chahiye|चाहिए|வேண்டும்", t):
+                return schedule_question(c)
+            c["unclear"] = True
+            # An unclear correction cannot revive an old, unconfirmed time.
+            if "date" in d:
+                d.pop("slot", None)
+            return schedule_question(c) if d else say(c, "redirect")
     if any(s["action"] not in c.get("allowed", STEPS) for s in plan):
         c.update(state="review", review=True)
         return say(c, "review")

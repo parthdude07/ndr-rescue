@@ -55,13 +55,22 @@ def start(client, key="private"):
     r = client.post(PATH, json={"awb": "A1", "tms_api_key": key})
     assert r.status_code == 200
     assert set(r.json()) == {"conversation_id", "messages"}
+    assert isinstance(r.json()["conversation_id"], str) and r.json()["conversation_id"]
+    assert_messages(r.json()["messages"])
     assert key not in r.text
     return r.json()["conversation_id"]
+
+
+def assert_messages(messages):
+    assert isinstance(messages, list)
+    for m in messages:
+        assert set(m) == {"text"} and isinstance(m["text"], str) and m["text"].strip()
 
 
 def post(client, cid, text):
     r = client.post(PATH + "/" + cid + "/messages", json={"text": text})
     assert r.status_code == 200 and set(r.json()) == {"messages"}
+    assert_messages(r.json()["messages"])
     return r.json()["messages"]
 
 

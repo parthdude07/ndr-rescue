@@ -281,7 +281,7 @@ class Desk:
             c = self.get(cid)
             if c["stopped"]:
                 return ""
-            lang = dialog.language(text.lower(), c["lang"])
+            lang = dialog.language(dialog.normalize(text), c["lang"])
             c["replied"] = True
             if lang in c.get("languages", dialog.LANGUAGES):
                 c["lang"] = lang
@@ -314,6 +314,8 @@ class Desk:
                     c.update(approved=[], proposal=[])
                     self.log(c, "Waiting for desk")
                 return ""
+            if c.get("handoff"):
+                return ""
             if "reattempt" in c["done"] or "rto" in c["done"]:
                 if not dialog.yes(text):
                     c["review"] = True
@@ -326,6 +328,13 @@ class Desk:
             else:
                 c["state"] = "open"
                 reply = self.prepare(c, text)
+                c["misses"] = c.get("misses", 0) + 1 if c.pop("unclear", False) else 0
+                if c["misses"] >= 2:
+                    c.update(
+                        review=True, state="review", handoff=True, draft={}, proposal=[]
+                    )
+                    self.log(c, "Repeated misunderstanding")
+                    reply = dialog.say(c, "review")
             self.log(c, "Agent", reply)
             return reply
 
@@ -335,7 +344,13 @@ class Desk:
         )
 
         def interpret(message):
-            return self.interpreter.classify(message, lambda event: self.log(c, event))
+            draft = c["draft"]
+            return self.interpreter.classify(
+                message,
+                lambda event: self.log(c, event),
+                has_date="date" in draft,
+                slot=draft.get("slot"),
+            )
 
         try:
             return dialog.propose(
@@ -354,7 +369,7 @@ class Desk:
             if c["stopped"] or c["state"] in ("closed", "pending"):
                 raise HTTPException(409)
             if action == "take":
-                c.update(owner=True, proposal=[], approved=[], draft={})
+                c.update(owner=True, handoff=False, proposal=[], approved=[], draft={})
                 self.log(c, "Desk takeover")
                 return
             if not c["owner"]:
@@ -386,7 +401,7 @@ class Desk:
                 raise HTTPException(409)
 
     def opening_text(self, c):
-        if c["stopped"] or c["state"] == "closed" or c["owner"]:
+        if c["stopped"] or c["state"] == "closed" or c["owner"] or c.get("handoff"):
             return ""
         with self.tx() as db:
             row = db.execute(

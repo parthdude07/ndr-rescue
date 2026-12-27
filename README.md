@@ -41,7 +41,9 @@ set +a
 
 The live smoke check uses one synthetic turn and an in-memory carrier. It verifies a proposed afternoon slot and checks that the booking waits for consent. In a fresh chat try “Could you swing by tomorrow after lunch?” Use “today” when tomorrow is Sunday. Look for “Groq classification” in Timeline. A proposal still needs explicit customer approval.
 
-[groq_intent.py](groq_intent.py) uses Groq's [structured outputs](https://console.groq.com/docs/structured-outputs) with openai/gpt-oss-20b. A local vocabulary filter skips the entire turn if it contains unknown words, numbers or identifying details outside the allowed vocabulary. Groq receives only a normalized eligible phrase and a fixed instruction. The filter is deliberately conservative and can miss unfamiliar phrasing. The application retains authority over confirmation, dates, allowed actions, STOP, serviceability and writes. It never sends conversation history, shipment records or TMS credentials to the model.
+[groq_intent.py](groq_intent.py) uses Groq's [structured outputs](https://console.groq.com/docs/structured-outputs) with openai/gpt-oss-20b. The prompt uses approved words and a summary of the draft (whether a date is known and the slot category). Numbers, address collection, credentials and contact details stay local. For eligible delivery requests with unfamiliar words the filter replaces each unknown token with `[masked]`. A masked classification can only lead to a clarification. The model receives no raw conversation history or shipment records. The app renders replies in the customer's language from validated fields and controls consent, dates, allowed actions, STOP, serviceability and writes.
+
+Try sending a valid ISO date, then “after my exams”, then “could you come after lunch?” The agent should ask for a time without guessing when exams end, then propose afternoon on the date you gave. Confirm with “yes” and check the timeline. Common shorthand such as “kl sham” and “tmrw mrng” also works offline on valid days. Two consecutive unrecognized replies flag the case for review and pause the bot. The desk can take over and STOP still works.
 
 Missing keys, invalid model replies, timeouts and rate limits fall back to local rules. One process allows at most 10 attempts per minute and 100 per rolling day, with a 60-second cooldown on HTTP 429. Counters reset on restart. Free-tier availability is governed by the account's [actual limits](https://console.groq.com/docs/rate-limits). Keep the account on the free plan for zero model spend. Review [Groq data controls](https://console.groq.com/docs/your-data) before handling real traffic.
 
@@ -90,9 +92,9 @@ The ID is a bearer capability. An empty messages list means silence, including a
 | --- | --- |
 | Discovery | The [pilot note](docs/discovery.md) covers desk workflow, trade-offs, targets and open questions. The demo above includes the wrong-slot response. |
 | Integration | The App Runner sandbox returned 2,000 distinct cases over 40 pages. Rescanning page one preserved one opening per case. A client-side dropped success and an identical retry produced one provider booking. |
-| Conversation and write-back | The live browser run checked Hinglish correction, pincode, address, booking, timeline and STOP. Container smoke verified the exact hooks, return and pending prepaid conversion. |
+| Conversation and write-back | The live browser run checked Hinglish correction, pincode, address, booking, timeline and STOP. Container smoke checked both evaluator endpoints across all four languages, including duplicate confirmation, return and pending prepaid conversion. A separate live Groq and sandbox run verified a multi-turn clarification followed by exactly one booking. |
 | Operator and safety | The offline browser run checked mobile chat, takeover, consent, filters, literal HTML rendering, metrics and the one-reminder handoff. Regression tests exercise credential isolation, operator restrictions and failed opt-out. |
-| Engineering | 129 offline tests passed, including simulated Groq responses. Coverage.py measured 100% statement and branch coverage in the five backend modules listed below. Browser and provider checks run separately. SQLite retained five demo cases after a container restart. |
+| Engineering | 150 offline tests passed, including simulated Groq responses. Coverage.py measured 100% statement and branch coverage in the five backend modules listed below. Browser and provider checks run separately. SQLite retained five demo cases after a container restart. |
 
 These results cover a local service and private sandbox tenants. Public HTTPS verification, hidden conversations and outbound calling are outside this run.
 
@@ -120,7 +122,7 @@ APP_URL=http://127.0.0.1:8000 python smoke.py
 python -m tests.browser
 ```
 
-The browser test starts a temporary local instance, ingests a freshly looked-up case into a disposable database, drives desktop and mobile Chromium, then verifies address, schedule, timeline and opt-out. The smoke script uses the two exact hooks against APP_URL and checks shipment state, including exactly one booking in the timeline. Repeat it on the assessment HTTPS URL after deployment.
+The browser test starts a temporary local instance, ingests a freshly looked-up case into a disposable database, drives desktop and mobile Chromium, then verifies address, schedule, timeline and opt-out. The smoke script checks the exact JSON keys, verifies silence on opt-out, compares shipment timelines before confirmation and verifies the final date, slot and single booking. Allow time for the sandbox request limit. Repeat it on the assessment HTTPS URL after deployment.
 
 ## Deploy one instance
 
